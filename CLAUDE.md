@@ -8,7 +8,7 @@
 مرحلة الأوردر — دورة S1 (`custom.manual_status`) ودورة الإرجاع/الاستبدال S2
 (`custom.status_2_r_e`) — مع المندوب وتاريخ الاستلام وسبب الإلغاء/الإرجاع.
 **مين بيستخدمها:** مخزن · عمليات
-**الإصدار:** Worker `v4.9.0`   ← 🔴 **ريبو Worker وبس** — الواجهة النسخة الوحيدة في `Delivery-COD-Operations-Center` (`Order-Status-Updater.html`، هب الشحن v2.6.0)
+**الإصدار:** Worker `v4.9.1`   ← 🔴 **ريبو Worker وبس** — الواجهة النسخة الوحيدة في `Delivery-COD-Operations-Center` (`Order-Status-Updater.html`، هب الشحن v2.6.0)
 
 ## 🔴 الريبو ده Worker وبس — الواجهة في مركز الشحن والتحصيل (18-11-2026)
 
@@ -263,7 +263,7 @@ Worker 4.6.0 بيرجّع **نفس اسم الحقل** (`cod`) بقيمة محس
 بحتة ومابتكتبش أي صف D1، و`cod-payment-center-worker` مابيقراش المسار ده خالص.
 `§TODAY-IMPORT` **ما اتلمسش** ومش محتاج يتعدّل مع التسليم ده.
 
-## `package_whereabouts_s1`/`_s2` — كتابة إضافية best-effort (v4.6.0)
+## `package_whereabouts_s1`/`_s2` — كتابة إضافية best-effort (v4.6.0 · Delivered=Client من v4.9.1، طلب أحمد 29-11-2026)
 
 مع كل `update_status` ناجح، الأداة بتكتب معاه (نداء `metafieldsSet`/
 `metafieldsDelete` **منفصل** بعد كتابة S1/S2 — فشله `warning` مش `error`):
@@ -272,7 +272,7 @@ Worker 4.6.0 بيرجّع **نفس اسم الحقل** (`cod`) بقيمة محس
 |---|---|
 | `Ready` · `Returned` · `Cancelled` | `Office` |
 | `Shipped` | `Courier` |
-| `Delivered` | مسح القيمة (`metafieldsDelete`) |
+| `Delivered` | `Client` (v4.9.1 — كانت مسح القيمة) |
 
 على `_s1` أو `_s2` حسب الـ `field` بتاع الـ specifier المتحلّل (نفس منطق
 `resolveSpecifier`) — مش حسب حالة الأوردر الحالية.

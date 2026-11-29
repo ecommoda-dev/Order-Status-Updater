@@ -1,5 +1,5 @@
 // ═══════════════════════════════════════════════════════════════════════════
-// Order Status Updater — Worker  v4.9.0
+// Order Status Updater — Worker  v4.9.1
 // skills: worker-builder v3.7.0 · constants v3.1.0 · order-lifecycle v1.8.0 — 24-09-2026
 // Account : ecommoda-dev   |   D1: ecommoda-dev-logs (binding: DB)
 // ---------------------------------------------------------------------------
@@ -20,6 +20,10 @@
 // ✅ قبل ما تعدّل أي حاجة في بلوك الـ `extra` تحت (دوّر على §CONTRACT::extra)
 // أو في TOOL_NAME: افتح §TODAY-IMPORT في cod-payment-center-worker وعدّله
 // معاه في نفس التسليم. الأداتين على نفس قاعدة D1 (ecommoda-dev-logs).
+// ---------------------------------------------------------------------------
+// v4.9.1 — Delivered بيكتب package_whereabouts_s1 = Client (طلب أحمد 29-11-2026) بدل مسح القيمة.
+//   • WHEREABOUTS_BY_LABEL.Delivered: null ← 'Client' (نفس قيمة Bosta-Webhook-Status-Receiver عند 45).
+//   • ✅ مفيش تغيير في §CONTRACT::extra أو TOOL_NAME. بيسري على مسار الشو روم كمان.
 // ---------------------------------------------------------------------------
 // v4.9.0 — مسار الشو روم (طلب أحمد 25-11-2026) — إضافي بالكامل، مفيش اسم قديم اتغيّر:
 //   • أوردر Ready (S1 فقط) بـ custom.zone = Show_Room و custom.courier = Showroom بيتحدّث
@@ -408,7 +412,7 @@
 
 const TOOL_NAME   = 'order_status';
 const API_VERSION = '2026-01';
-const VERSION     = '4.9.0';
+const VERSION     = '4.9.1';
 
 // §CONSTANTS::logExport — سقف تصدير السجل. اسم مسمّى مش رقم في نص استعلام:
 // القيمة دي بترجع للواجهة كـ `cap` عشان الواجهة **ماتكتبهاش عندها** وتتعتّق.
@@ -490,13 +494,14 @@ const WHEREABOUTS_MF = {
 };
 
 // null = امسح الميتافيلد (metafieldsDelete) — شوبيفاي بترفض value: '' (نفس
-// فخ مسح المندوب في Ready، v3.6.0).
+// فخ مسح المندوب في Ready، v3.6.0). ⚠️ مفيش حالة بتستخدم null دلوقتي (Delivered بقت Client
+// في v4.9.1) — الفرع لسه موجود للتعميم.
 const WHEREABOUTS_BY_LABEL = {
   [S1_STATUS.READY]:     'Office',
   [S1_STATUS.RETURNED]:  'Office',
   [S1_STATUS.CANCELLED]: 'Office',
   [S1_STATUS.SHIPPED]:   'Courier',
-  [S1_STATUS.DELIVERED]: null,
+  [S1_STATUS.DELIVERED]: 'Client',   // v4.9.1 — كانت null (مسح)
 };
 
 // §CONSTANTS::specifiers

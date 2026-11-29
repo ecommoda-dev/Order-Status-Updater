@@ -28,7 +28,7 @@ function makeWorld(over = {}) {
     if (String(url).includes('/oauth/access_token')) return new Response(JSON.stringify({ access_token: 't' }));
     const { query, variables } = JSON.parse(init.body);
     const op = (query.match(/(?:query|mutation)\s+(\w+)/) || [])[1] || (query.includes('metafieldDefinitions') ? 'ReasonChoices' : 'anon');
-    w.calls.push(op);
+    w.calls.push(op); if (op === 'MetafieldsSet') (w.sets ||= []).push(...variables.metafields);
     const o = w.order, res = d => new Response(JSON.stringify({ data: d }));
     if (op === 'OrderStates') return res({ nodes: variables.ids.map(id => ({
       id, name: '#67094', cancelledAt: o.cancelled ? 'x' : null, displayFulfillmentStatus: o.fStatus,
@@ -66,6 +66,7 @@ const rowExtra = w => { const l = w.logs.find(x => /INSERT INTO logs/.test(x.sql
   ok(status === 200 && row?.status === 'success', `Delivered نجح: ${JSON.stringify(row)}`);
   ok(w.calls.indexOf('FulfillmentCreate') > -1 && w.calls.indexOf('FulfillmentCreate') < firstWrite(w.calls), 'الـ Fulfillment قبل أي كتابة');
   ok(!w.calls.includes('OrderCancel'), 'Delivered مفيهوش إلغاء');
+  ok((w.sets || []).some(m => m.key === 'package_whereabouts_s1' && m.value === 'Client') && !w.calls.includes('MetafieldsDelete'), 'Delivered بيكتب whereabouts=Client ومابيمسحش');
   const mf = w.logs; const ex = rowExtra(w);
   ok(ex?.targetLabel === 'Delivered' && ex?.courier === 'Showroom' && ex?.result === 'success' && ex?.flow === 'showroom', `عقد D1: ${JSON.stringify(ex)}`);
   ok(w.logs.find(x => x.a[1] === 'order_status')?.a[2] === 'update', 'type=update');
