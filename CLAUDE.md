@@ -8,7 +8,7 @@
 مرحلة الأوردر — دورة S1 (`custom.manual_status`) ودورة الإرجاع/الاستبدال S2
 (`custom.status_2_r_e`) — مع المندوب وتاريخ الاستلام وسبب الإلغاء/الإرجاع.
 **مين بيستخدمها:** مخزن · عمليات
-**الإصدار:** Worker `v4.9.0`   ← 🔴 **ريبو Worker وبس** — الواجهة النسخة الوحيدة في `Delivery-COD-Operations-Center` (`Order-Status-Updater.html`، هب الشحن v2.6.0)
+**الإصدار:** Worker `v4.10.0`   ← 🔴 **ريبو Worker وبس** — الواجهة النسخة الوحيدة في `Delivery-COD-Operations-Center` (`Order-Status-Updater.html`، هب الشحن v2.6.0)
 
 ## 🔴 الريبو ده Worker وبس — الواجهة في مركز الشحن والتحصيل (18-11-2026)
 
@@ -52,7 +52,8 @@
 | `resolve_orders` · `resolve_by_name` · `search_courier_orders` | البحث عن أوردرات |
 | `order_statuses` · `courier_values` · `reason_values` | قراءة حالة وقيم |
 | `order_details` | بيانات المانفيست — عميل + **`cod` موقّع** + **`orderType`** + `missing[]` |
-| `update_status` | **الكتابة** — تحديث S1/S2 + المندوب + التاريخ + السبب |
+| `update_status` | **الكتابة** — تحديث S1/S2 + المندوب + التاريخ + السبب (+ `flow:'showroom'` · `flow:'correction'`) |
+| `correction_check` | 🆕 v4.10.0 — أهلية تصحيح Delivered ← Shipped + خيارات المندوب (قراءة بحتة) |
 | `diag` | فحص ذاتي بدون أي كتابة — ممنوع يرجّع قيمة أي سر |
 | `get_logs` · `get_logs_count` · `get_logs_export` | سجل العمليات (بفلاتر — تفاصيلها في «v4.8.0» تحت) |
 | `get_log_suggest` · `get_log_num_values` | 🆕 v4.8.0 — اقتراحات رقم الأوردر · قيم عدّاد ✓/⚠/✗ (قراءة بحتة) |
@@ -263,7 +264,7 @@ Worker 4.6.0 بيرجّع **نفس اسم الحقل** (`cod`) بقيمة محس
 بحتة ومابتكتبش أي صف D1، و`cod-payment-center-worker` مابيقراش المسار ده خالص.
 `§TODAY-IMPORT` **ما اتلمسش** ومش محتاج يتعدّل مع التسليم ده.
 
-## `package_whereabouts_s1`/`_s2` — كتابة إضافية best-effort (v4.6.0)
+## `package_whereabouts_s1`/`_s2` — كتابة إضافية best-effort (v4.6.0 · Delivered=Client من v4.9.1، طلب أحمد 29-11-2026)
 
 مع كل `update_status` ناجح، الأداة بتكتب معاه (نداء `metafieldsSet`/
 `metafieldsDelete` **منفصل** بعد كتابة S1/S2 — فشله `warning` مش `error`):
@@ -272,7 +273,7 @@ Worker 4.6.0 بيرجّع **نفس اسم الحقل** (`cod`) بقيمة محس
 |---|---|
 | `Ready` · `Returned` · `Cancelled` | `Office` |
 | `Shipped` | `Courier` |
-| `Delivered` | مسح القيمة (`metafieldsDelete`) |
+| `Delivered` | `Client` (v4.9.1 — كانت مسح القيمة) |
 
 على `_s1` أو `_s2` حسب الـ `field` بتاع الـ specifier المتحلّل (نفس منطق
 `resolveSpecifier`) — مش حسب حالة الأوردر الحالية.
@@ -404,6 +405,23 @@ git show b1e37b4:3.5.0.html
 | ecommoda-order-lifecycle | v1.8.0 |
 
 آخر مطابقة: 18-11-2026 · `index.js` v4.8.0
+
+## ⚠️ v4.10.0 — تاب «تصحيح»: Delivered ← Shipped (طلب أحمد 29-11-2026)
+
+**كله إضافي.** الواجهة (تاب «⚠️ تصحيح») في `Delivery-COD-Operations-Center` v2.19.0 — **انشر `cod-payment-center-worker` v3.29.1 الأول، بعدها الـ Worker ده، بعدها الصفحة** (`orderStatus.min = 4.10.0`).
+
+| | |
+|---|---|
+| `update_status` + `flow:'correction'` | `Shipped` بس (غير كده 400). **مش في `TRANSITION_RULES`** — مسار مستقل (`evaluateCorrection`). بيكتب `S1=Shipped` + `package_whereabouts_s1=Courier` (best-effort → warning). ⛔ مابيلمسش fulfillment ولا `pickup_date` |
+| `couriers:{orderId:name}` | اختيار الموظف لو المندوب على الأوردر ≠ مندوب آخر صف `Shipped` ناجح في D1 (قبل آخر Delivered). بدون اختيار = رفض بلا كتابة. بيتكتب `custom.courier` لو اتغيّر |
+| `correction_check` (POST) | `{results:{id:{eligible, why, courier, courierAtShip, needsChoice, options}}}` — قراءة بحتة |
+| `extra` | `flow:'correction'` · `correctionOf:'Delivered'` · `courierBefore` · `courierChanged` — مفاتيح **مضافة** |
+
+**الأهلية (الـ Worker يحكم، fail-closed — D1/مرتجعات فشلت = وقف الدفعة بلا أي كتابة):** `S1=Delivered` · `S2` فاضي · مفيش مرتجع `REQUESTED/OPEN` على شوبيفاي · **مفيش أي صف `cod_payment` (`payment`/`refund`) على الأوردر — رفض تام** · آخر Delivered ناجح من الأداة نفسها (غير كده = بوسطة/ويب هوك) · مش `flow='showroom'` (تصحيحه لـ Ready مؤجّل) · مش ملغي. **بدون نافذة زمنية، ولكل الموظفين.**
+
+- 🔴 **عقد عابر للأدوات:** `cod-payment-center` v3.29.1 (`§TODAY-IMPORT`) بيستبعد من «تسليمات اليوم» أي أوردر ليه صف `flow='correction'` أحدث من صف Delivered. تغيير اسم المفتاح/قيمته بيرجّع الأوردر المتصحّح لقايمة التحصيل.
+- ⚠️ صف التصحيح بيتسجّل `targetLabel='Shipped'` — أي قارئ تاني بيعدّ شحنات من `order_status` لازم يفرّق بـ `extra.flow`.
+- ✅ الفحص: `node --no-warnings correction-check.mjs` (**33** — الأهلية · المندوب · ترتيب الأفعال · fail-closed · عقد D1) · showroom 38 · log-filters 40. ⚠️ ما اتجرّبش على شوبيفاي/D1 حقيقيين.
 
 ## 🏬 v4.9.0 — مسار الشو روم: Delivered/Returned مباشرة من Ready بعد Fulfillment (طلب أحمد 25-11-2026)
 

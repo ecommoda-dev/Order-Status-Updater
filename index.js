@@ -1,5 +1,5 @@
 // ═══════════════════════════════════════════════════════════════════════════
-// Order Status Updater — Worker  v4.9.0
+// Order Status Updater — Worker  v4.10.0
 // skills: worker-builder v3.7.0 · constants v3.1.0 · order-lifecycle v1.8.0 — 24-09-2026
 // Account : ecommoda-dev   |   D1: ecommoda-dev-logs (binding: DB)
 // ---------------------------------------------------------------------------
@@ -20,6 +20,19 @@
 // ✅ قبل ما تعدّل أي حاجة في بلوك الـ `extra` تحت (دوّر على §CONTRACT::extra)
 // أو في TOOL_NAME: افتح §TODAY-IMPORT في cod-payment-center-worker وعدّله
 // معاه في نفس التسليم. الأداتين على نفس قاعدة D1 (ecommoda-dev-logs).
+// ---------------------------------------------------------------------------
+// v4.10.0 — تاب «⚠️ تصحيح» (طلب أحمد 29-11-2026) — إضافي بالكامل:
+//   • `update_status` + `flow:'correction'` (Shipped بس): Delivered ← Shipped + package_whereabouts_s1=Courier. الأهلية
+//     بيحكم عليها الـ Worker: S1=Delivered · S2 فاضي · مفيش مرتجع مفتوح · مفيش تحصيل في D1 (رفض تام) · آخر تسليم من الأداة
+//     نفسها (مش بوسطة) · مش شو روم · مش ملغي. بدون نافذة زمنية. مابيلمسش fulfillment ولا pickup_date.
+//   • تعارض المندوب (اتغيّر وقت Delivered عن اللي في صف Shipped): `couriers:{orderId: name}` — الموظف يختار.
+//   • `correction_check` (POST) — الأهلية + خيارات المندوب لكل أوردر (قراءة بحتة).
+//   • `extra.flow='correction'` · `correctionOf` · `courierBefore` · `courierChanged` (مفاتيح مضافة). 🔴 cod-payment-center
+//     v3.29.1 بيقرا `flow='correction'` (§TODAY-IMPORT) — **انشره قبل الـ Worker ده**.
+// ---------------------------------------------------------------------------
+// v4.9.1 — Delivered بيكتب package_whereabouts_s1 = Client (طلب أحمد 29-11-2026) بدل مسح القيمة.
+//   • WHEREABOUTS_BY_LABEL.Delivered: null ← 'Client' (نفس قيمة Bosta-Webhook-Status-Receiver عند 45).
+//   • ✅ مفيش تغيير في §CONTRACT::extra أو TOOL_NAME. بيسري على مسار الشو روم كمان.
 // ---------------------------------------------------------------------------
 // v4.9.0 — مسار الشو روم (طلب أحمد 25-11-2026) — إضافي بالكامل، مفيش اسم قديم اتغيّر:
 //   • أوردر Ready (S1 فقط) بـ custom.zone = Show_Room و custom.courier = Showroom بيتحدّث
@@ -408,7 +421,7 @@
 
 const TOOL_NAME   = 'order_status';
 const API_VERSION = '2026-01';
-const VERSION     = '4.9.0';
+const VERSION     = '4.10.0';
 
 // §CONSTANTS::logExport — سقف تصدير السجل. اسم مسمّى مش رقم في نص استعلام:
 // القيمة دي بترجع للواجهة كـ `cap` عشان الواجهة **ماتكتبهاش عندها** وتتعتّق.
@@ -490,13 +503,14 @@ const WHEREABOUTS_MF = {
 };
 
 // null = امسح الميتافيلد (metafieldsDelete) — شوبيفاي بترفض value: '' (نفس
-// فخ مسح المندوب في Ready، v3.6.0).
+// فخ مسح المندوب في Ready، v3.6.0). ⚠️ مفيش حالة بتستخدم null دلوقتي (Delivered بقت Client
+// في v4.9.1) — الفرع لسه موجود للتعميم.
 const WHEREABOUTS_BY_LABEL = {
   [S1_STATUS.READY]:     'Office',
   [S1_STATUS.RETURNED]:  'Office',
   [S1_STATUS.CANCELLED]: 'Office',
   [S1_STATUS.SHIPPED]:   'Courier',
-  [S1_STATUS.DELIVERED]: null,
+  [S1_STATUS.DELIVERED]: 'Client',   // v4.9.1 — كانت null (مسح)
 };
 
 // §CONSTANTS::specifiers
@@ -2024,6 +2038,102 @@ async function fulfillBeforeWrite(env, token, order, actions) {
   throw new Error(`مفيش fulfillment order مفتوح والأوردر مش Fulfilled (حالة التنفيذ: ${order.fulfillmentStatus || 'غير معروفة'}) — راجعه على شوبيفاي`);
 }
 
+// ─── §CORRECTION — تصحيح استثنائي: Delivered → Shipped (v4.10.0) ───
+// أوردر اتسجّل Delivered بالغلط. التصحيح **مش انتقال عادي** (مش في TRANSITION_RULES) — مسار
+// مستقل بـ `flow:'correction'` والـ Worker هو اللي بيحكم على الأهلية من قراءة جديدة + D1.
+// بيكتب: S1=Shipped + package_whereabouts_s1=Courier (+ المندوب لو الموظف اختار غيره).
+// ⛔ مابيلمسش: الـ fulfillment (الأوردر لسه Fulfilled) · pickup_date (لسه من الشحن الأول).
+const CORRECTION_LABELS = ['Shipped'];
+const normName = v => String(v || '').trim().toLowerCase();
+
+function safeJson(t) { try { return JSON.parse(t); } catch { return {}; } }
+
+// أرجل D1 + شوبيفاي اللي الحكم محتاجها. بيرمي لو أي قراءة فشلت (fail-closed — مفيش تخمين).
+async function loadCorrectionContext(env, token, orderIds) {
+  const ids = orderIds.map(String);
+  const ctx = {};
+  for (const id of ids) ctx[id] = { lastDelivered: null, lastShipped: null, payBatch: null, openReturns: [] };
+  for (let i = 0; i < ids.length; i += 50) {
+    const chunk = ids.slice(i, i + 50), ph = chunk.map(() => '?').join(',');
+    // ① آخر تسليم/شحن ناجح من الأداة دي (الأحدث الأول)
+    const upd = (await env.DB.prepare(`
+      SELECT order_id, timestamp, extra FROM logs
+      WHERE tool = 'order_status' AND type = 'update' AND order_id IN (${ph})
+        AND ${jx('result')} IN ('success','warning')
+        AND ${jx('targetLabel')} IN ('Delivered','Shipped')
+      ORDER BY timestamp DESC`).bind(...chunk).all()).results || [];
+    for (const r of upd) {
+      const c = ctx[String(r.order_id)]; if (!c) continue;
+      const ex = safeJson(r.extra);
+      const row = { timestamp: r.timestamp, courier: ex.courier || null, flow: ex.flow || null };
+      if (ex.targetLabel === 'Delivered' && !c.lastDelivered) c.lastDelivered = row;
+      else if (ex.targetLabel === 'Shipped' && c.lastDelivered && !c.lastShipped && r.timestamp < c.lastDelivered.timestamp) c.lastShipped = row;
+    }
+    // ② أي تحصيل/استرداد مسجّل على الأوردر = رفض تام (قرار أحمد 29-11-2026)
+    const pay = (await env.DB.prepare(`
+      SELECT order_id, ${jx('batchId')} AS batch FROM logs
+      WHERE tool = 'cod_payment' AND type IN ('payment','refund') AND order_id IN (${ph})`).bind(...chunk).all()).results || [];
+    for (const r of pay) { const c = ctx[String(r.order_id)]; if (c && !c.payBatch) c.payBatch = r.batch || 'بلا رقم جلسة'; }
+    // ③ مرتجع مفتوح على شوبيفاي (بلوك خفيف — مش بلوك المرتجعات التقيل)
+    const data = await shopifyGQL(env, token, `
+      query OpenReturns($ids: [ID!]!) { nodes(ids: $ids) { ... on Order { id returns(first: 10) { nodes { id status } } } } }
+    `, { ids: chunk.map(gid) }, 'openReturns');
+    for (const n of (data?.data?.nodes || [])) {
+      if (!n?.id) continue;
+      const c = ctx[numericId(n.id)];
+      if (c) c.openReturns = (n.returns?.nodes || []).filter(r => ['REQUESTED', 'OPEN'].includes(r.status));
+    }
+  }
+  return ctx;
+}
+
+// بيرجّع { why, finalCourier, courierAtShip, needsChoice, options, courierChanged }.
+// `chosen` = المندوب اللي الموظف اختاره (لو فيه تعارض).
+function evaluateCorrection(order, c, chosen) {
+  const out = { why: null, choiceOnly: false, finalCourier: order?.courier || null, courierAtShip: null, needsChoice: false, options: [], courierChanged: false };
+  const reject = why => { out.why = why; return out; };
+  if (!order) return reject('الأوردر غير موجود على Shopify');
+  if (order.isCancelled) return reject('الأوردر ملغي على Shopify');
+  if ((order.s1 || '').trim() !== S1_STATUS.DELIVERED)
+    return reject(`الحالة "${order.s1 || 'فارغ'}" — التصحيح لأوردر Delivered بس`);
+  if ((order.s2 || '').trim() !== '')
+    return reject(`عليه S2="${order.s2}" — فيه دورة استرجاع/استبدال شغّالة وعكس S1 هيكسرها`);
+  if (c.openReturns.length) return reject('عليه مرتجع مفتوح على شوبيفاي — عكس S1 هيكسره');
+  if (c.payBatch) return reject(`اتحصّل/اتسجّل عليه تحصيل في أداة التحصيل (جلسة ${c.payBatch}) — التصحيح مرفوض`);
+  if (!c.lastDelivered) return reject('آخر تسليم مش مسجّل من الأداة دي (غالبًا بوسطة) — مش هينفع نصحّحه من هنا');
+  if (c.lastDelivered.flow === 'showroom') return reject('أوردر شو روم (اتسلّم من Ready مباشرة) — تصحيحه لـ Ready مؤجّل لإصدار لاحق');
+
+  const cur = order.courier || null, atShip = c.lastShipped?.courier || null;
+  out.courierAtShip = atShip;
+  if (cur && atShip && normName(cur) !== normName(atShip)) {
+    out.needsChoice = true; out.options = [cur, atShip];
+    if (chosen) {
+      if (!out.options.includes(chosen)) return reject(`المندوب "${chosen}" مش من الاختيارين (${out.options.join(' / ')})`);
+      out.finalCourier = chosen;
+    } else { out.choiceOnly = true; return reject(`المندوب اتغيّر وقت التسليم (${atShip} ← ${cur}) — اختار المندوب`); }
+  } else if (!cur && atShip) out.finalCourier = atShip;
+  out.courierChanged = (out.finalCourier || null) !== cur;
+  return out;
+}
+
+async function applyCorrection(env, token, order, finalCourier, actions) {
+  const warnings = [];
+  const mfs = [{ ownerId: order.gid, namespace: MF.S1.namespace, key: MF.S1.key, type: MF.S1.type, value: S1_STATUS.SHIPPED }];
+  if (finalCourier && finalCourier !== order.courier)
+    mfs.push({ ownerId: order.gid, namespace: MF.COURIER.namespace, key: MF.COURIER.key, type: MF.COURIER.type, value: finalCourier });
+  await setMetafields(env, token, mfs);
+  actions.push(`metafields:${mfs.map(m => m.key).join('+')}`);
+  // best-effort بعد الحالة (Delivered كانت كاتبة Client — الشحنة رجعت مع المندوب)
+  try {
+    await setMetafields(env, token, [{ ownerId: order.gid, namespace: WHEREABOUTS_MF.S1.namespace, key: WHEREABOUTS_MF.S1.key,
+      type: WHEREABOUTS_MF.S1.type, value: 'Courier' }]);
+    actions.push(`metafields:${WHEREABOUTS_MF.S1.key}=Courier`);
+  } catch (e) {
+    warnings.push(`الحالة اتصحّحت، لكن تحديث موقع الطرد (${WHEREABOUTS_MF.S1.key}) فشل (${e.message}) — راجعه يدويًا`);
+  }
+  return { warnings };
+}
+
 // بحث أوردرات الشو روم المؤهلة: S1=Ready + zone/courier (القيمتين الممكنتين) — S2 الفاضي
 // بيتفلتر هنا (شوبيفاي مابتبحثش على ميتافيلد فاضي). التطبيع بيتعاد بعد الجلب.
 async function runShowroomSearch(env, token, since) {
@@ -2471,6 +2581,33 @@ export default {
         }, 200, request);
       }
 
+      // §STATUS::correctionCheck (v4.10.0) — أهلية تصحيح Delivered → Shipped لكل أوردر (قراءة بحتة)
+      if (action === 'correction_check') {
+        if (request.method !== 'POST') return json({ error: 'POST required' }, 405, request);
+        assertEnv(env, 'shopify');
+        const { orderIds = [] } = await request.json().catch(() => ({}));
+        if (!orderIds.length) return json({ ok: false, error: 'orderIds مطلوب' }, 400, request);
+        const tooMany = tooManyIds(orderIds);
+        if (tooMany) return json({ ok: false, error: tooMany }, 400, request);
+        const token  = await getAccessToken(env);
+        const states = await fetchOrderStates(env, token, orderIds, false);
+        let ctx;
+        try { ctx = await loadCorrectionContext(env, token, orderIds); }
+        catch (e) { return json({ ok: false, error: `تعذّر فحص أهلية التصحيح: ${e.message}` }, 500, request); }
+        const results = {};
+        for (const id of orderIds) {
+          const ev = evaluateCorrection(states[id], ctx[String(id)], null);
+          // الأهلية الفعلية: مفيش سبب رفض غير «محتاج اختيار مندوب» (ده بيتحسم من الواجهة)
+          results[id] = {
+            eligible: !ev.why || ev.choiceOnly,
+            why: ev.choiceOnly ? null : ev.why,
+            courier: states[id]?.courier || null, courierAtShip: ev.courierAtShip,
+            needsChoice: ev.needsChoice, options: ev.options,
+          };
+        }
+        return json({ ok: true, results }, 200, request);
+      }
+
       // §STATUS::searchShowroomOrders (v4.9.0) — أوردرات الشو روم المؤهلة لمسار
       // Delivered/Returned المباشر. قراءة بحتة.
       if (action === 'search_showroom_orders') {
@@ -2508,13 +2645,19 @@ export default {
         if (showroomFlow && !SHOWROOM_LABELS.includes(targetLabel))
           return json({ ok: false, error: `مسار الشو روم لـ Delivered/Returned بس — مش ${targetLabel}` }, 400, request);
 
+        // v4.10.0 — تصحيح استثنائي Delivered → Shipped (الـ Worker بيحكم على الأهلية)
+        const correctionFlow = body.flow === 'correction';
+        if (correctionFlow && !CORRECTION_LABELS.includes(targetLabel))
+          return json({ ok: false, error: `مسار التصحيح لـ Shipped بس — مش ${targetLabel}` }, 400, request);
+        const corrCouriers = (body.couriers && typeof body.couriers === 'object') ? body.couriers : {};
+
         if (!orderIds.length)  return json({ ok: false, error: 'orderIds مطلوب' }, 400, request);
         const tooManyUpdate = tooManyIds(orderIds);
         if (tooManyUpdate)     return json({ ok: false, error: tooManyUpdate }, 400, request);
         const labelCfg = TARGET_LABELS[targetLabel];
         if (!labelCfg)          return json({ ok: false, error: `targetLabel غير معروف: ${targetLabel}` }, 400, request);
         if (!employee)          return json({ ok: false, error: 'employee مطلوب' }, 400, request);
-        if (labelCfg.needsCourier && !bodyCourier && !showroomFlow)
+        if (labelCfg.needsCourier && !bodyCourier && !showroomFlow && !correctionFlow)
           return json({ ok: false, error: 'المندوب مطلوب لهذه الحالة' }, 400, request);
 
         // "Returned" can resolve to S1 or S2 per order — the S2 path (Returned_S2)
@@ -2528,6 +2671,12 @@ export default {
         // returns block for the whole batch defensively; harmless when unused.
         const needsReturns = targetLabel === 'Returned';
         const states = await fetchOrderStates(env, token, orderIds, needsReturns);
+        // v4.10.0 — سياق التصحيح (D1 + مرتجعات مفتوحة) **قبل أي كتابة**؛ فشله يوقف الدفعة كلها.
+        let corrCtx = null;
+        if (correctionFlow) {
+          try { corrCtx = await loadCorrectionContext(env, token, orderIds); }
+          catch (e) { return json({ ok: false, error: `تعذّر فحص أهلية التصحيح — مفيش أي تغيير حصل: ${e.message}` }, 500, request); }
+        }
 
         // v4.1.0 — سبب الإلغاء/الإرجاع إلزامي بس للأوردرات اللي هتتحل فعليًا
         // لـ S1 (specifier === 'Cancelled' أو 'Returned'). لازم نجيب حالة كل
@@ -2585,7 +2734,7 @@ export default {
             reason: reasonForRow,
             // v4.9.0 — مسار الشو روم: المندوب هو القيمة الفعلية على الأوردر (مش نص مكتوب)،
             // عشان extra.courier يطابق custom.courier ويظهر في تسليمات التحصيل.
-            courier: showroomFlow ? (order?.courier || null) : (bodyCourier || null),
+            courier: (showroomFlow || correctionFlow) ? (order?.courier || null) : (bodyCourier || null),
             // v4.3.0 — 'operator' (الموظف اختار قيمة جديدة) | 'existing' (السبب
             // كان مسجّل على شوبيفاي وما اتغيّرش) | null. بيتحدّد جوه applyDirect
             // بعد ما نعرف الـ specifier المتحل، وبيتكتب في extra.reasonSource.
@@ -2598,6 +2747,20 @@ export default {
             // Cancelled orders are never touched again
             if (order.isCancelled && targetLabel !== 'Cancelled' && targetLabel !== 'Returned')
               throw new Error('الأوردر ملغي على Shopify');
+
+            // v4.10.0 — التصحيح: مسار مستقل بالكامل (مش في TRANSITION_RULES)
+            if (correctionFlow) {
+              const ev = evaluateCorrection(order, corrCtx[String(id)], corrCouriers[id] || corrCouriers[String(id)]);
+              if (ev.why) throw new Error(ev.why);
+              row.resolvedField = 'S1'; row.resolvedLabel = S1_STATUS.SHIPPED;
+              row.courierBefore = order.courier || null;
+              row.courier = ev.finalCourier; row.courierChanged = ev.courierChanged;
+              const { warnings } = await applyCorrection(env, token, order, ev.finalCourier, row.actions);
+              row.warnings = warnings;
+              row.status = warnings.length ? 'warning' : 'success';
+              results.push(row);
+              continue;
+            }
 
             // v4.9.0 — مسار الشو روم: أهلية مخصوصة (Ready → Delivered/Returned) بدل جدول
             // الانتقالات العادي. الأوردر المؤهل S2 عنده فاضي فالـ specifier = targetLabel (S1).
@@ -2677,7 +2840,7 @@ export default {
             ? ` · سبب: ${row.reason}${row.reasonSource === 'existing' ? ' (مسجّل مسبقًا)' : ''}`
             : '';
           if (row.status === 'success') {
-            notesParts.push(`${showroomFlow ? '🏬 ' : ''}${spec.field}=${spec.label}${row.courier ? ` · ${row.courier}` : ''}${reasonNote}`);
+            notesParts.push(`${showroomFlow ? '🏬 ' : ''}${correctionFlow ? '↩️ تصحيح Delivered ← ' : ''}${spec.field}=${spec.label}${row.courier ? ` · ${row.courier}` : ''}${reasonNote}`);
           } else if (row.status === 'warning') {
             notesParts.push(`⚠ تم جزئيًا: ${spec.field}=${spec.label}${row.courier ? ` · ${row.courier}` : ''}${reasonNote}`);
             notesParts.push(row.warnings.join(' | '));
@@ -2710,6 +2873,10 @@ export default {
                 courier: row.courier || null, writeMode: 'direct',
                 // v4.9.0 — مفتاح **مضاف**: مسار الشو روم (بدون Shipped). مفيش مفتاح قديم اتغيّر.
                 ...(showroomFlow ? { flow: 'showroom' } : {}),
+                // v4.10.0 — مفتاح **مضاف**: تصحيح Delivered → Shipped. cod-payment-center بيقراه
+                // (§TODAY-IMPORT · NOT EXISTS) عشان يشيل الأوردر من «تسليمات اليوم».
+                ...(correctionFlow ? { flow: 'correction', correctionOf: 'Delivered',
+                                       courierBefore: row.courierBefore ?? null, courierChanged: !!row.courierChanged } : {}),
                 result: row.status, error: row.error, warnings: row.warnings,
                 actions: row.actions,
                 s1Before: row.s1Before, s2Before: row.s2Before,
