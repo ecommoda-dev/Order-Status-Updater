@@ -1,5 +1,5 @@
 // ═══════════════════════════════════════════════════════════════════════════
-// Order Status Updater — Worker  v4.10.0
+// Order Status Updater — Worker  v4.11.0
 // skills: worker-builder v3.7.0 · constants v3.1.0 · order-lifecycle v1.8.0 — 24-09-2026
 // Account : ecommoda-dev   |   D1: ecommoda-dev-logs (binding: DB)
 // ---------------------------------------------------------------------------
@@ -20,6 +20,12 @@
 // ✅ قبل ما تعدّل أي حاجة في بلوك الـ `extra` تحت (دوّر على §CONTRACT::extra)
 // أو في TOOL_NAME: افتح §TODAY-IMPORT في cod-payment-center-worker وعدّله
 // معاه في نفس التسليم. الأداتين على نفس قاعدة D1 (ecommoda-dev-logs).
+// ---------------------------------------------------------------------------
+// v4.11.0 — تاج «في المكتب» + إلغاء مسح المندوب عند Ready (طلب أحمد 03-12-2026) — إضافي، §CONTRACT::extra سليم:
+//   • بعد محاولة كتابة package_whereabouts_sN (حتى لو فشلت — التاج ليه محاولته): Office ← tagsAdd `in_OFFICE_S1`/`in_OFFICE_S2` (ماكينة الأوردر بس)،
+//     أي قيمة تانية (Courier/Client) ← tagsRemove لتاج نفس الماكينة بس. بيسري على الشو روم (S1) والتصحيح (Courier).
+//   • فشل التاج بعد محاولتين = warning للموظف + extra.tagAdded/tagRemoved=false (+ tag · tagError · tagAttempts).
+//   • ⛔ Ready/Ready_S2 **مابقاش بيمسح** custom.courier (كان metafieldsDelete من v3.6.0).
 // ---------------------------------------------------------------------------
 // v4.10.0 — تاب «⚠️ تصحيح» (طلب أحمد 29-11-2026) — إضافي بالكامل:
 //   • `update_status` + `flow:'correction'` (Shipped بس): Delivered ← Shipped + package_whereabouts_s1=Courier. الأهلية
@@ -421,7 +427,7 @@
 
 const TOOL_NAME   = 'order_status';
 const API_VERSION = '2026-01';
-const VERSION     = '4.10.0';
+const VERSION     = '4.11.0';
 
 // §CONSTANTS::logExport — سقف تصدير السجل. اسم مسمّى مش رقم في نص استعلام:
 // القيمة دي بترجع للواجهة كـ `cap` عشان الواجهة **ماتكتبهاش عندها** وتتعتّق.
@@ -512,6 +518,14 @@ const WHEREABOUTS_BY_LABEL = {
   [S1_STATUS.SHIPPED]:   'Courier',
   [S1_STATUS.DELIVERED]: 'Client',   // v4.9.1 — كانت null (مسح)
 };
+
+// ─── v4.11.0 — تاج «في المكتب» (طلب أحمد 03-12-2026) ───
+// مربوط بـ package_whereabouts: لما الحقل يتكتب Office → نضيف تاج الماكينة بتاعته بس،
+// ولما يتكتب أي قيمة تانية (Courier / Client) → نشيل تاج الماكينة دي بس.
+// الترتيب: whereabouts الأول، وبعدين التاج — والتاج بيتحاول **حتى لو whereabouts فشلت** (طلب أحمد).
+// فشل التاج بعد محاولتين = warning ظاهر للموظف + extra.tagAdded/tagRemoved = false في D1.
+const OFFICE_TAG = { S1: 'in_OFFICE_S1', S2: 'in_OFFICE_S2' };
+const TAG_ATTEMPTS = 2;
 
 // §CONSTANTS::specifiers
 // The 8 actual write-paths the tool can perform. `label` is the value stored
@@ -1436,6 +1450,51 @@ async function deleteMetafields(env, token, identifiers) {
   return (result?.deletedMetafields || []).filter(Boolean).length;
 }
 
+// ─── §SHOPIFY::syncOfficeTag — v4.11.0 ───
+// tagsAdd/tagsRemove idempotent عند شوبيفاي (إضافة تاج موجود أو شيل تاج مش موجود مش خطأ)،
+// فإعادة المحاولة آمنة. الـ payload لازم يرجّع node.id، مش userErrors:[] بس (Step 5A ③).
+// بترجّع { tag, op, ok, attempts, error } ومابترميش أبدًا — المُنادي بيحوّل ok:false لـ warning.
+async function mutateOrderTag(env, token, orderGid, tag, op) {
+  const name = op === 'add' ? 'tagsAdd' : 'tagsRemove';
+  const data = await shopifyGQL(env, token, `
+    mutation ${op === 'add' ? 'TagsAdd' : 'TagsRemove'}($id: ID!, $tags: [String!]!) {
+      ${name}(id: $id, tags: $tags) {
+        node { id }
+        userErrors { field message }
+      }
+    }
+  `, { id: orderGid, tags: [tag] }, name);
+  const result = data?.data?.[name];
+  const errs = result?.userErrors || [];
+  if (errs.length) throw new Error(`${name}: ` + errs.map(e => e.message).join(' | '));
+  if (!result?.node?.id) throw new Error(`${name}: شوبيفاي ما أكدتش — node فاضي في الرد`);
+}
+
+async function syncOfficeTag(env, token, orderGid, field, whereValue) {
+  const tag = OFFICE_TAG[field];
+  const op  = whereValue === 'Office' ? 'add' : 'remove';
+  let lastErr = null;
+  for (let attempt = 1; attempt <= TAG_ATTEMPTS; attempt++) {
+    try {
+      await mutateOrderTag(env, token, orderGid, tag, op);
+      return { tag, op, ok: true, attempts: attempt, error: null };
+    } catch (e) {
+      lastErr = e;
+      if (attempt < TAG_ATTEMPTS) await new Promise(r => setTimeout(r, 300));
+    }
+  }
+  return { tag, op, ok: false, attempts: TAG_ATTEMPTS, error: lastErr?.message || 'unknown' };
+}
+
+// بيحوّل نتيجة syncOfficeTag لـ action + warning (مكان واحد للصياغة، متشارك بين applyDirect و applyCorrection)
+function recordTagResult(t, actions, warnings, statusWord) {
+  if (t.ok) { actions.push(`${t.op === 'add' ? 'tagsAdd' : 'tagsRemove'}:${t.tag}`); return; }
+  warnings.push(
+    `${statusWord}، لكن ${t.op === 'add' ? 'إضافة' : 'شيل'} التاج ${t.tag} فشل بعد ${t.attempts} محاولات (${t.error}) — ` +
+    `${t.op === 'add' ? 'ضيفه' : 'شيله'} يدويًا`
+  );
+}
+
 // ─── §SHOPIFY::cancelOrder ───
 // ⚠️ IRREVERSIBLE — no mutation undoes an order cancellation.
 async function cancelOrder(env, token, orderGid) {
@@ -1875,9 +1934,11 @@ async function applyDirect(env, token, order, specifier, courier, reason, action
   // ─── v4.6.0 🆕 — Package whereabouts (best-effort — §CONSTANTS::packageWhereabouts) ───
   // نداء منفصل **بعد** كتابة الحالة الأساسية، عمدًا: لو القيمة اترفضت لأي سبب
   // (تعريف الميتافيلد اتغيّر مثلاً) ميسقطش نداء الحالة معاها في نفس البادج.
+  let tagSync = null;
   {
     const whereField = WHEREABOUTS_MF[spec.field];
     const whereValue = WHEREABOUTS_BY_LABEL[spec.label];
+    let whereOk = false;
     try {
       if (whereValue === null) {
         const n = await deleteMetafields(env, token, [{
@@ -1891,32 +1952,17 @@ async function applyDirect(env, token, order, specifier, courier, reason, action
         }]);
         actions.push(`metafields:${whereField.key}=${whereValue}`);
       }
+      whereOk = true;
     } catch (e) {
       warnings.push(`الحالة اتكتبت، لكن تحديث موقع الطرد (${whereField.key}) فشل (${e.message}) — راجعه يدويًا`);
     }
+    // v4.11.0 — التاج بعد محاولة whereabouts، **حتى لو فشلت** (طلب أحمد): Office ← تاج، غير كده ← شيل التاج
+    tagSync = await syncOfficeTag(env, token, order.gid, spec.field, whereValue);
+    recordTagResult(tagSync, actions, warnings, whereOk ? 'الحالة وموقع الطرد اتكتبوا' : 'الحالة اتكتبت');
   }
 
-  // Ready / Ready_S2: order is going back on the shelf for a fresh dispatch —
-  // امسح أي مندوب متسجّل من المحاولة اللي فاتت (لو موجود). الأوردر ده هيخرج
-  // تاني يوم غالبًا مع مندوب مختلف.
-  // ⚠️ v3.6.0: نداء metafieldsDelete منفصل **بعد** ما الحالة اتكتبت فعلاً.
-  // الفشل هنا **ما بيرميش**: كتابة الحالة (الفعل الأساسي) خلصت وما ينفعش
-  // نلغيها، فالنتيجة بتبقى warning والموظف بيتقال له إن المندوب لسه على
-  // الأوردر — بدل ما الأوردر كله يتحسب فشل وهو فعليًا اتحدّث.
-  if ((specifier === 'Ready' || specifier === 'Ready_S2') && order.courier) {
-    try {
-      const n = await deleteMetafields(env, token, [{
-        ownerId: order.gid, namespace: MF.COURIER.namespace, key: MF.COURIER.key,
-      }]);
-      if (n > 0) {
-        actions.push('metafieldsDelete:courier');
-      } else {
-        warnings.push(`الحالة اتكتبت، لكن شوبيفاي ما أكدتش مسح المندوب "${order.courier}" — راجع الأوردر يدويًا`);
-      }
-    } catch (e) {
-      warnings.push(`الحالة اتكتبت، لكن مسح المندوب "${order.courier}" فشل (${e.message}) — المندوب لسه مسجّل على الأوردر`);
-    }
-  }
+  // ⛔ v4.11.0 (طلب أحمد 03-12-2026): مسح `custom.courier` عند Ready/Ready_S2 **اتلغى** — المندوب
+  // بيفضل على الأوردر. (كان metafieldsDelete منفصل بعد الحالة من v3.6.0.)
 
   // ═══ v4.5.0 🟠 — كل فعل **بعد** كتابة الحالة نتيجته warning مش error ═══
   // الحالة اتكتبت خلاص ومفيش رجوع فيها. الرمي هنا كان بيدّي "❌ فشل" على أوردر
@@ -1967,7 +2013,7 @@ async function applyDirect(env, token, order, specifier, courier, reason, action
 
   // v4.3.0 — effectiveReason/reasonSource بيرجعوا عشان صف D1 يسجّل السبب
   // الحقيقي للأوردر ومصدره، حتى لو موظف العمليات ما اختارش حاجة بنفسه.
-  return { warnings, cancelStartedAt, cancelJobId, effectiveReason, reasonSource };
+  return { warnings, cancelStartedAt, cancelJobId, effectiveReason, reasonSource, tagSync };
 }
 
 // ─── §STATUS::assertIdCount — v4.5.0 ───
@@ -2124,14 +2170,19 @@ async function applyCorrection(env, token, order, finalCourier, actions) {
   await setMetafields(env, token, mfs);
   actions.push(`metafields:${mfs.map(m => m.key).join('+')}`);
   // best-effort بعد الحالة (Delivered كانت كاتبة Client — الشحنة رجعت مع المندوب)
+  let whereOk = false;
   try {
     await setMetafields(env, token, [{ ownerId: order.gid, namespace: WHEREABOUTS_MF.S1.namespace, key: WHEREABOUTS_MF.S1.key,
       type: WHEREABOUTS_MF.S1.type, value: 'Courier' }]);
     actions.push(`metafields:${WHEREABOUTS_MF.S1.key}=Courier`);
+    whereOk = true;
   } catch (e) {
     warnings.push(`الحالة اتصحّحت، لكن تحديث موقع الطرد (${WHEREABOUTS_MF.S1.key}) فشل (${e.message}) — راجعه يدويًا`);
   }
-  return { warnings };
+  // v4.11.0 — Courier ≠ Office ← شيل in_OFFICE_S1 (بعد نجاح whereabouts بس)
+  const tagSync = await syncOfficeTag(env, token, order.gid, 'S1', 'Courier');
+  recordTagResult(tagSync, actions, warnings, whereOk ? 'الحالة وموقع الطرد اتصحّحوا' : 'الحالة اتصحّحت');
+  return { warnings, tagSync };
 }
 
 // بحث أوردرات الشو روم المؤهلة: S1=Ready + zone/courier (القيمتين الممكنتين) — S2 الفاضي
@@ -2755,8 +2806,8 @@ export default {
               row.resolvedField = 'S1'; row.resolvedLabel = S1_STATUS.SHIPPED;
               row.courierBefore = order.courier || null;
               row.courier = ev.finalCourier; row.courierChanged = ev.courierChanged;
-              const { warnings } = await applyCorrection(env, token, order, ev.finalCourier, row.actions);
-              row.warnings = warnings;
+              const { warnings, tagSync } = await applyCorrection(env, token, order, ev.finalCourier, row.actions);
+              row.warnings = warnings; row.tagSync = tagSync;
               row.status = warnings.length ? 'warning' : 'success';
               results.push(row);
               continue;
@@ -2782,9 +2833,9 @@ export default {
             // اللي اتكتب فعلاً على شوبيفاي، مش أي قيمة جت من الواجهة بالخطأ.
             if (specifier !== 'Cancelled' && specifier !== 'Returned') row.reason = null;
 
-            const { warnings, cancelStartedAt, cancelJobId, effectiveReason, reasonSource } =
+            const { warnings, cancelStartedAt, cancelJobId, effectiveReason, reasonSource, tagSync } =
               await applyDirect(env, token, order, specifier, row.courier, row.reason, row.actions, reasonChoices, showroomFlow);
-            row.warnings = warnings;
+            row.warnings = warnings; row.tagSync = tagSync;
             row.status   = warnings.length ? 'warning' : 'success';
             // v4.3.0 — السبب اللي بيتسجّل هو السبب **الفعلي** للأوردر: اللي
             // الموظف اختاره، أو اللي كان مسجّل من خدمة العملاء لو ما اختارش.
@@ -2890,6 +2941,10 @@ export default {
                 // **مضاف**، مفيش مفتاح قديم اتغيّر — العقد مع
                 // cod-payment-center-worker سليم بالكامل).
                 ...(row.cancelVerify ? { cancelVerify: row.cancelVerify } : {}),
+                // v4.11.0 — مفاتيح **مضافة**: تاج «في المكتب». tagAdded (Office) أو tagRemoved (غير Office)
+                // = true/false حسب نجاح الشوبيفاي بعد المحاولات. مش بتتكتب لو whereabouts نفسه فشل.
+                ...(row.tagSync ? { tag: row.tagSync.tag, [row.tagSync.op === 'add' ? 'tagAdded' : 'tagRemoved']: row.tagSync.ok,
+                                    ...(row.tagSync.ok ? {} : { tagError: row.tagSync.error, tagAttempts: row.tagSync.attempts }) } : {}),
               },
             });
           } catch (e) {
