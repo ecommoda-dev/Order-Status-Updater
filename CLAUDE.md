@@ -8,7 +8,7 @@
 مرحلة الأوردر — دورة S1 (`custom.manual_status`) ودورة الإرجاع/الاستبدال S2
 (`custom.status_2_r_e`) — مع المندوب وتاريخ الاستلام وسبب الإلغاء/الإرجاع.
 **مين بيستخدمها:** مخزن · عمليات
-**الإصدار:** Worker `v4.11.0`   ← 🔴 **ريبو Worker وبس** — الواجهة النسخة الوحيدة في `Delivery-COD-Operations-Center` (`Order-Status-Updater.html`، هب الشحن v2.6.0)
+**الإصدار:** Worker `v4.12.0`   ← 🔴 **ريبو Worker وبس** — الواجهة النسخة الوحيدة في `Delivery-COD-Operations-Center` (`Order-Status-Updater.html`، هب الشحن v2.6.0)
 
 ## 🔴 الريبو ده Worker وبس — الواجهة في مركز الشحن والتحصيل (18-11-2026)
 
@@ -217,6 +217,8 @@ null  = شوبيفاي ما رجّعتش الرقم  ← مش صفر
 
 ### `orderType` — عادي · استبدال · استرجاع
 
+> 🔴 **اتغيّر في v4.12.0:** الصيغة تحت (`exchangeLineItems`) **اتلغت** — النوع بقى من دفتر `order.agreements` (Rule 8) وبقت فيه قيمة رابعة `unknown`. شوف قسم «v4.12.0» فوق. الباقي (ممنوعات `status_2_r_e` و`currentSubtotalLineItemsQuantity` و`fulfillableQuantity`) لسه سارية.
+
 ```js
 cycles = returns.nodes.filter(status ∉ {CANCELED, DECLINED}).sort(createdAt)
 cycle  = cycles.at(-1)
@@ -236,7 +238,7 @@ cycle  = cycles.at(-1)
 - 🔴 **R7 بالحرف** — فلترة `CANCELED`/`DECLINED` وترتيب بـ `createdAt` مش
   بترتيب المصفوفة. أوردر بدورة قديمة مقفولة + دورة جديدة كان هياخد نوع عشوائي.
 
-### `DETAILS_CHUNK = 10`
+### `DETAILS_CHUNK = 8` (كان 10 لحد v4.11.0)
 
 بلوك `returns` بيرفع تكلفة النداء الواحد، و`MAX_ORDER_IDS = 50` في نداء واحد
 ممكن يعدّي سقف تكلفة الاستعلام عند شوبيفاي — وساعتها **الدفعة كلها بترجع
@@ -402,9 +404,24 @@ git show b1e37b4:3.5.0.html
 | ecommoda-worker-builder | v3.7.0 |
 | ecommoda-html-builder | v9.1.0 — تاب سجل العمليات في صفحة المركز (الريبو ده Worker وبس، فمفيش HTML هنا) |
 | ecommoda-constants | v3.1.0 |
-| ecommoda-order-lifecycle | v1.8.0 |
+| ecommoda-order-lifecycle | v1.14.0 — مطابقة 03-12-2026 (v4.12.0) |
 
-آخر مطابقة: 18-11-2026 · `index.js` v4.8.0
+آخر مطابقة: 03-12-2026 · `index.js` v4.12.0 · order-lifecycle v1.14.0
+
+## 🔒 v4.12.0 — مطابقة order-lifecycle v1.14.0: قفل بوسطة · شيل التاج مشروط · السجل المشترك · نوع الأوردر من الدفتر (طلب أحمد 03-12-2026)
+
+**`§CONTRACT::extra` سليم** — مفاتيح إضافية بس (`tagSkipped`). الواجهة (`Order-Status-Updater.html` v2.25.0 في المركز) — `ECO_WORKERS.orderStatus.min = 4.12.0` — **انشر الـ Worker قبل الصفحة.** الفحص: `node --no-warnings v412-check.mjs` (**38**) + tags 24 · correction 34 · showroom 38 · log-filters 40. ⚠️ ما اتجرّبش على شوبيفاي/D1 حقيقيين.
+
+| البند | السلوك |
+|---|---|
+| 🔴 **قفل بوسطة** | أي أوردر `custom.courier = Bosta` (أو مندوب مختار Bosta في الطلب) = رفض بلا أي كتابة (حالة ولا whereabouts ولا تاج ولا مندوب) في **كل** المسارات (عادي · شو روم · تصحيح). **بالمندوب فقط — الـ zone مابتتفحصش** (قرار أحمد؛ `Cairo+Giza` ممكن يتشحن بوسطة — `zone-routing` §3.2). `order_statuses` بيرجّع `blocked:'bosta'` + `blockedWhy` · `search_courier_orders` بمندوب Bosta = 400 · `correction_check` مش مؤهل. الواجهة بتشيل Bosta من اختيارات المندوب وبتعلّم الصف محظور |
+| 🔴 **شيل التاج مشروط** | `tagsRemove` بيتنفّذ **بس لو كتابة `package_whereabouts` نجحت** (§8.2 في المهارة) — فشلها = التاج يفضل (العهدة لسه Office) + warning + `extra.tagSkipped:true`. إضافة التاج لسه بتتحاول حتى لو whereabouts فشلت (اتجاه آمن — طلب أحمد). بيسري على التصحيح كمان |
+| 🟡 **السجل المشترك** | بعد صف `order_status`، الأداة بتكتب صف `tool='metafields_change' type='update'` لكل ميتافيلد اتكتب فعلاً (الحالة · المندوب لو اتغيّر · whereabouts لو نجحت) بـ `extra={ sourceTool:'order_status', metafieldKey, newValue, batchId, result, [flow] }`. best-effort (فشله مايغيّرش نتيجة الأوردر). ⚠️ **الـ Shopify Flow بيكتب صف تاني لنفس التغيير** (قيس 03-12-2026: 321/321 عملية للأداة ليها صف Flow) — استعلامات المدد لازم تعمل dedupe (`sourceTool` أو `(order_id, metafieldKey, newValue, دقيقة)`). `LOG_REGISTRY` فيه `metafields_change/update` |
+| 🔴 **`orderType` من الدفتر** | `readCycleTypes()` (نسخة v1.11.1 بالحرف) على `order.agreements(first:50)` + `ProductSale{lineItem{id}}` — النوع = `finalType` لأحدث دورة بترتيب `(createdAt, id)`. بلا سجل في الدفتر أو الدفتر مقصوص = `unknown` (مش `return`). `orderTypeFlags` + `cycleCount` في الرد. ⛔ مفيش اعتماد على `exchangeLineItems`. **`DETAILS_CHUNK = 8`** (10 = 1022 > سقف 1000) |
+| 🟡 **`returns(first:10)` المقصوصة** | `hasNextPage` متفحص في `fetchOrderStates` (`returnsTruncated`) و`loadCorrectionContext`: `Returned_S2` والتصحيح = رفض fail-closed لو أكتر من 10 دورات |
+
+- ✅ **اتقفل (بند المقارنة):** Rule 4/17 والجداول — تفاصيل ما لسه محتاج تعديل في **المهارة** (استثناء التصحيح · انتقال الشو روم · تسجيل الأداة كاتب تاج · `metafields_change` · …) في `skills-updates-2026-12-03.md`.
+- ⚠️ **ما اتغيّرش:** `Cancelled → Office` دايمًا (تبسيط قرار أحمد 15-09) · `Ready` مابيمسحش المندوب (v4.11.0).
 
 ## 🏷️ v4.11.0 — تاج «في المكتب» + إلغاء مسح المندوب عند Ready (طلب أحمد 03-12-2026)
 
@@ -501,7 +518,7 @@ shorthand (`{ tool, type }`) كان بيعدّي في صمت وبيدّي `exit 
 من غيره `order-status.html` في المركز بترجّع `401` على كل نداء. ⚠️ والرابط
 القديم بتاع الأداة دي هيحتاج القيمة الجديدة كمان.
 
-🔴 معلّقة: **٤ تعديلات مطلوبة في المهارات** — التفاصيل والصياغة الجاهزة في
+🔴 (قديم — اتنفّذ في المهارة v1.8.0+؛ التعديلات الجديدة المطلوبة في `skills-updates-2026-12-03.md`) **٤ تعديلات كانت مطلوبة في المهارات** — التفاصيل والصياغة الجاهزة في
 `skills-updates-2026-09-08.md` و`skills-updates-2026-09-15.md` (تتنفّذ في
 جلسة منفصلة):
 1. `order-lifecycle` §2.2 — `S2: In-Return → Ready` (قرار جديد، مطبَّق هنا)
