@@ -94,10 +94,10 @@ const whereVal = w => w.sets.find(m => m.key.startsWith('package_whereabouts'))?
 { const w = makeWorld({ s1: 'Ready', courier: null }, { tagFails: 5 }); const j = await upd(w, { targetLabel: 'Shipped', courier: 'Sobhy' });
   ok(j.results[0].status === 'warning' && rowExtra(w).tagRemoved === false, 'فشل الشيل = warning + tagRemoved=false'); }
 
-// 10) فشل whereabouts ← مفيش محاولة تاج خالص، والصف مفيهوش مفاتيح tag
-{ const w = makeWorld({}, { failWhere: true }); const j = await upd(w, { targetLabel: 'Ready' });
-  ok(j.results[0].status === 'warning' && !w.calls.some(c => c.startsWith('Tags')), 'whereabouts فشل = مفيش تاج');
-  ok(!('tag' in rowExtra(w)), 'extra من غير مفاتيح tag'); }
+// 10) فشل whereabouts ← التاج لسه بيتحاول (طلب أحمد) والنتيجة warning بتحذير whereabouts
+{ const w = makeWorld({}, { failWhere: true }); const j = await upd(w, { targetLabel: 'Ready' }); const r = j.results[0];
+  ok(r.status === 'warning' && r.warnings.some(m => /package_whereabouts_s1/.test(m)), 'whereabouts فشل = warning');
+  ok(w.tags.length === 1 && w.tags[0].tag === 'in_OFFICE_S1' && rowExtra(w).tagAdded === true, 'التاج اتحاول ونجح رغم فشل whereabouts'); }
 
 // 11) الشو روم: Returned ← إضافة، Delivered ← شيل (S1)
 for (const [label, op] of [['Returned', 'TagsAdd'], ['Delivered', 'TagsRemove']]) {

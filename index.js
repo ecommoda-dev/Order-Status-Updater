@@ -22,7 +22,7 @@
 // معاه في نفس التسليم. الأداتين على نفس قاعدة D1 (ecommoda-dev-logs).
 // ---------------------------------------------------------------------------
 // v4.11.0 — تاج «في المكتب» + إلغاء مسح المندوب عند Ready (طلب أحمد 03-12-2026) — إضافي، §CONTRACT::extra سليم:
-//   • بعد كتابة package_whereabouts_sN **ونجاحها**: Office ← tagsAdd `in_OFFICE_S1`/`in_OFFICE_S2` (ماكينة الأوردر بس)،
+//   • بعد محاولة كتابة package_whereabouts_sN (حتى لو فشلت — التاج ليه محاولته): Office ← tagsAdd `in_OFFICE_S1`/`in_OFFICE_S2` (ماكينة الأوردر بس)،
 //     أي قيمة تانية (Courier/Client) ← tagsRemove لتاج نفس الماكينة بس. بيسري على الشو روم (S1) والتصحيح (Courier).
 //   • فشل التاج بعد محاولتين = warning للموظف + extra.tagAdded/tagRemoved=false (+ tag · tagError · tagAttempts).
 //   • ⛔ Ready/Ready_S2 **مابقاش بيمسح** custom.courier (كان metafieldsDelete من v3.6.0).
@@ -522,7 +522,7 @@ const WHEREABOUTS_BY_LABEL = {
 // ─── v4.11.0 — تاج «في المكتب» (طلب أحمد 03-12-2026) ───
 // مربوط بـ package_whereabouts: لما الحقل يتكتب Office → نضيف تاج الماكينة بتاعته بس،
 // ولما يتكتب أي قيمة تانية (Courier / Client) → نشيل تاج الماكينة دي بس.
-// الترتيب: whereabouts **الأول** ويتأكد نجاحه، وبعدين التاج. فشل whereabouts = مفيش تاج.
+// الترتيب: whereabouts الأول، وبعدين التاج — والتاج بيتحاول **حتى لو whereabouts فشلت** (طلب أحمد).
 // فشل التاج بعد محاولتين = warning ظاهر للموظف + extra.tagAdded/tagRemoved = false في D1.
 const OFFICE_TAG = { S1: 'in_OFFICE_S1', S2: 'in_OFFICE_S2' };
 const TAG_ATTEMPTS = 2;
@@ -1956,11 +1956,9 @@ async function applyDirect(env, token, order, specifier, courier, reason, action
     } catch (e) {
       warnings.push(`الحالة اتكتبت، لكن تحديث موقع الطرد (${whereField.key}) فشل (${e.message}) — راجعه يدويًا`);
     }
-    // v4.11.0 — التاج **بعد** نجاح whereabouts بس (Office ← تاج، غير كده ← شيل التاج)
-    if (whereOk) {
-      tagSync = await syncOfficeTag(env, token, order.gid, spec.field, whereValue);
-      recordTagResult(tagSync, actions, warnings, 'الحالة وموقع الطرد اتكتبوا');
-    }
+    // v4.11.0 — التاج بعد محاولة whereabouts، **حتى لو فشلت** (طلب أحمد): Office ← تاج، غير كده ← شيل التاج
+    tagSync = await syncOfficeTag(env, token, order.gid, spec.field, whereValue);
+    recordTagResult(tagSync, actions, warnings, whereOk ? 'الحالة وموقع الطرد اتكتبوا' : 'الحالة اتكتبت');
   }
 
   // ⛔ v4.11.0 (طلب أحمد 03-12-2026): مسح `custom.courier` عند Ready/Ready_S2 **اتلغى** — المندوب
@@ -2182,11 +2180,8 @@ async function applyCorrection(env, token, order, finalCourier, actions) {
     warnings.push(`الحالة اتصحّحت، لكن تحديث موقع الطرد (${WHEREABOUTS_MF.S1.key}) فشل (${e.message}) — راجعه يدويًا`);
   }
   // v4.11.0 — Courier ≠ Office ← شيل in_OFFICE_S1 (بعد نجاح whereabouts بس)
-  let tagSync = null;
-  if (whereOk) {
-    tagSync = await syncOfficeTag(env, token, order.gid, 'S1', 'Courier');
-    recordTagResult(tagSync, actions, warnings, 'الحالة وموقع الطرد اتصحّحوا');
-  }
+  const tagSync = await syncOfficeTag(env, token, order.gid, 'S1', 'Courier');
+  recordTagResult(tagSync, actions, warnings, whereOk ? 'الحالة وموقع الطرد اتصحّحوا' : 'الحالة اتصحّحت');
   return { warnings, tagSync };
 }
 

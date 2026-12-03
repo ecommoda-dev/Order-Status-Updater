@@ -410,7 +410,7 @@ git show b1e37b4:3.5.0.html
 
 **كله إضافي — `§CONTRACT::extra` سليم.** الفحص: `node --no-warnings tags-check.mjs` (**24**) + correction 34 · showroom 38 · log-filters 40. ⚠️ ما اتجرّبش على شوبيفاي حقيقية.
 
-- **التاج:** بعد كتابة `package_whereabouts_s1/_s2` **ونجاحها**: `Office` ← `tagsAdd` لـ `in_OFFICE_S1` أو `in_OFFICE_S2` (ماكينة الأوردر بس)؛ أي قيمة تانية (`Courier`/`Client`) ← `tagsRemove` لتاج نفس الماكينة بس. whereabouts فشل = مفيش محاولة تاج.
+- **التاج:** بعد كتابة `package_whereabouts_s1/_s2` (**حتى لو فشلت** — التاج ليه محاولته): `Office` ← `tagsAdd` لـ `in_OFFICE_S1` أو `in_OFFICE_S2` (ماكينة الأوردر بس)؛ أي قيمة تانية (`Courier`/`Client`) ← `tagsRemove` لتاج نفس الماكينة بس. فشل whereabouts = warning بتاعه والتاج بيتحاول برضه.
 - **الشو روم:** نفس `applyDirect` (S1 بس) ← `Returned` = Office = إضافة `in_OFFICE_S1` · `Delivered` = Client = شيل. **التصحيح** (Delivered ← Shipped) = Courier = شيل `in_OFFICE_S1`.
 - **الفشل:** محاولتين (`TAG_ATTEMPTS`) ← لو فشلت = **warning** للموظف + `extra.tagAdded:false` (أو `tagRemoved:false`) + `tag` · `tagError` · `tagAttempts`. بينجح = `tagAdded/tagRemoved:true`.
 - ⛔ **`Ready`/`Ready_S2` مابقاش بيمسح `custom.courier`** (كان `metafieldsDelete` من v3.6.0).
