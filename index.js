@@ -1,6 +1,6 @@
 // ═══════════════════════════════════════════════════════════════════════════
-// Order Status Updater — Worker  v4.11.0
-// skills: worker-builder v3.7.0 · constants v3.1.0 · order-lifecycle v1.8.0 — 24-09-2026
+// Order Status Updater — Worker  v4.12.0
+// skills: worker-builder v3.7.0 · constants v3.1.0 · order-lifecycle v1.14.0 — 03-12-2026
 // Account : ecommoda-dev   |   D1: ecommoda-dev-logs (binding: DB)
 // ---------------------------------------------------------------------------
 // 🔗🔗 قارئ خارجي لسجل الأداة دي — اقرا قبل أي تعديل على شكل `extra`
@@ -20,6 +20,19 @@
 // ✅ قبل ما تعدّل أي حاجة في بلوك الـ `extra` تحت (دوّر على §CONTRACT::extra)
 // أو في TOOL_NAME: افتح §TODAY-IMPORT في cod-payment-center-worker وعدّله
 // معاه في نفس التسليم. الأداتين على نفس قاعدة D1 (ecommoda-dev-logs).
+// ---------------------------------------------------------------------------
+// v4.12.0 — مطابقة order-lifecycle v1.14.0 (طلب أحمد 03-12-2026) — مفاتيح `extra` القديمة ما اتغيّرتش (§CONTRACT::extra سليم):
+//   • 🔴 قفل بوسطة بالكامل: أي أوردر `custom.courier = Bosta` (أو مندوب مختار Bosta) بيترفض بلا أي كتابة — حالة ولا whereabouts ولا تاج
+//     ولا مندوب (كل المسارات: عادي · شو روم · تصحيح). بالمندوب بس — الـ zone مابتتفحصش (قرار أحمد). `order_statuses` بيرجّع `blocked`.
+//   • شيل التاج in_OFFICE_* بقى **مشروط بنجاح** كتابة whereabouts (§8.2 في package-whereabouts) — لو فشلت العهدة تفضل Office والتاج يفضل.
+//     الإضافة لسه بتتحاول حتى لو whereabouts فشلت (اتجاه آمن). extra.tagSkipped=true لما الشيل اتخطّى.
+//   • الأداة بقت بتكتب صفوف السجل المشترك tool='metafields_change' type='update' بنفسها (extra.sourceTool='order_status') —
+//     بدل الاعتماد على Shopify Flow وحده (خطوة تأمين إضافية). ⚠️ الـ Flow لسه بيكتب صف تاني لنفس التغيير → أي استعلام مدد لازم
+//     يفرّق بـ sourceTool أو يعمل dedupe على (order_id, metafieldKey, newValue, دقيقة).
+//   • order_details: `orderType` بقى من دفتر المبيعات order.agreements (Rule 8 · classification-rules §2-D) مش من exchangeLineItems:
+//     'normal' | 'exchange' | 'return' | 'unknown' (NO_AGREEMENT أو الدفتر مقصوص) + orderTypeFlags (TYPE_CONFLICT · EDITED_AFTER_RETURN ·
+//     EDIT_AFTER_CLOSE · EDIT_BETWEEN_CYCLES · NO_AGREEMENT · AGREEMENTS_TRUNCATED). الدورات بترتيب (createdAt, id). DETAILS_CHUNK=8.
+//   • returns(first:10): hasNextPage اتفحص في fetchOrderStates وتصحيح Delivered — الدورات المقصوصة = رفض fail-closed بدل قرار على قايمة ناقصة.
 // ---------------------------------------------------------------------------
 // v4.11.0 — تاج «في المكتب» + إلغاء مسح المندوب عند Ready (طلب أحمد 03-12-2026) — إضافي، §CONTRACT::extra سليم:
 //   • بعد محاولة كتابة package_whereabouts_sN (حتى لو فشلت — التاج ليه محاولته): Office ← tagsAdd `in_OFFICE_S1`/`in_OFFICE_S2` (ماكينة الأوردر بس)،
@@ -427,7 +440,7 @@
 
 const TOOL_NAME   = 'order_status';
 const API_VERSION = '2026-01';
-const VERSION     = '4.11.0';
+const VERSION     = '4.12.0';
 
 // §CONSTANTS::logExport — سقف تصدير السجل. اسم مسمّى مش رقم في نص استعلام:
 // القيمة دي بترجع للواجهة كـ `cap` عشان الواجهة **ماتكتبهاش عندها** وتتعتّق.
@@ -456,7 +469,7 @@ const STATES_CHUNK_RETURNS  = 5;    // مع بلوك المرتجعات
 // connection متداخلة فبيرفع تكلفة النداء الواحد. ٥٠ أوردر (سقف MAX_ORDER_IDS)
 // في نداء واحد بيقرّب من سقف تكلفة الاستعلام عند شوبيفاي، وتخطّيه بيرجّع
 // **الدفعة كلها** فاشلة — يعني المانفيست مايتطبعش خالص. التقسيم هنا هو الحارس.
-const DETAILS_CHUNK         = 10;
+const DETAILS_CHUNK         = 8;   // v4.12.0 — 10 مع returns+agreements = 1022 > سقف 1000 (order-lifecycle classification-rules §2-D)
 
 // §CONSTANTS::metafields
 const MF = {
@@ -810,6 +823,8 @@ async function registerPin(db, username, pin) {
 // الـ commit (ecommoda-worker-builder Step 7-ج). ممنوع شحن سجل الـ٣٢ أداة هنا.
 const LOG_REGISTRY = {
   order_status: new Set(['login', 'logout', 'update']),
+  // v4.12.0 — السجل المشترك لتغييرات الميتافيلد (ecommoda-constants §7): الأداة بتكتب فيه بنفسها جنب الـ Flow
+  metafields_change: new Set(['update']),
 };
 
 const isRegisteredLogValue = (tool, type) => !!LOG_REGISTRY[tool]?.has(type);
@@ -854,6 +869,30 @@ async function noteUnregisteredLogValues(db, entries) {
       ).run();
     } catch (e) { /* متعمّد: التنبيه فهرس، وفشله أهون من تعطيل الأداة */ }
   }
+}
+
+// ─── §SHARED-LOG (v4.12.0) — صفوف metafields_change/update (نفس شكل صفوف الـ Flow: metafieldKey + newValue) ───
+// extra.sourceTool='order_status' بيفرّق صفوفنا عن صفوف الـ Flow (sourceTool فاضي). بيرجّع عدد الصفوف اللي اتكتبت.
+async function writeSharedMetafieldLogs(db, { row, spec, employee, batchId, flow }) {
+  const stampNow = new Date().toISOString();
+  const items = [];
+  const statusKey = spec.field === 'S1' ? MF.S1.key : MF.S2.key;
+  items.push({ key: statusKey, before: spec.field === 'S1' ? row.s1Before : row.s2Before, after: spec.label });
+  if ((row.mfKeys || []).includes('courier') && row.courier) items.push({ key: MF.COURIER.key, before: row.courierBefore ?? null, after: row.courier });
+  if (row.whereInfo?.ok && row.whereInfo.value) items.push({ key: row.whereInfo.key, before: null, after: row.whereInfo.value });
+  let n = 0;
+  for (const it of items) {
+    await writeLog(db, {
+      tool: 'metafields_change', type: 'update', employee,
+      orderId: row.orderId, orderName: row.orderName,
+      valueBefore: it.before ?? null, valueAfter: it.after,
+      timestamp: stampNow,
+      extra: { sourceTool: TOOL_NAME, metafieldKey: it.key, newValue: it.after, batchId, result: row.status,
+               ...(flow ? { flow } : {}), workerTimestamp: stampNow },
+    });
+    n++;
+  }
+  return n;
 }
 
 async function writeLog(db, entry) {
@@ -1333,6 +1372,7 @@ async function fetchOrderStatesChunk(env, token, orderIds, withReturns = false) 
   // استرجاع (الـ RFO بيفضل OPEN حتى بعد الاسترجاع الكامل).
   const returnsBlock = withReturns ? `
       returns(first: 10) {
+        pageInfo { hasNextPage }
         nodes {
           id
           status
@@ -1393,6 +1433,7 @@ async function fetchOrderStatesChunk(env, token, orderIds, withReturns = false) 
       fulfillments:      (n.fulfillments || []).filter(f => f.status !== 'CANCELLED'),
       fulfillmentOrders: (n.fulfillmentOrders?.nodes || []),
       returns:           (n.returns?.nodes || []),
+      returnsTruncated:  n.returns?.pageInfo?.hasNextPage === true,   // v4.12.0 — أكتر من 10 دورات: ما نقررش على قايمة ناقصة
     };
   }
   return out;
@@ -1488,6 +1529,10 @@ async function syncOfficeTag(env, token, orderGid, field, whereValue) {
 
 // بيحوّل نتيجة syncOfficeTag لـ action + warning (مكان واحد للصياغة، متشارك بين applyDirect و applyCorrection)
 function recordTagResult(t, actions, warnings, statusWord) {
+  if (t.skipped) {
+    warnings.push(`${statusWord}، لكن موقع الطرد ما اتحدّثش فالتاج ${t.tag} اتساب زي ما هو (عشان مايختفيش الطرد من طابور المكتب) — راجع الاتنين يدويًا`);
+    return;
+  }
   if (t.ok) { actions.push(`${t.op === 'add' ? 'tagsAdd' : 'tagsRemove'}:${t.tag}`); return; }
   warnings.push(
     `${statusWord}، لكن ${t.op === 'add' ? 'إضافة' : 'شيل'} التاج ${t.tag} فشل بعد ${t.attempts} محاولات (${t.error}) — ` +
@@ -1934,7 +1979,7 @@ async function applyDirect(env, token, order, specifier, courier, reason, action
   // ─── v4.6.0 🆕 — Package whereabouts (best-effort — §CONSTANTS::packageWhereabouts) ───
   // نداء منفصل **بعد** كتابة الحالة الأساسية، عمدًا: لو القيمة اترفضت لأي سبب
   // (تعريف الميتافيلد اتغيّر مثلاً) ميسقطش نداء الحالة معاها في نفس البادج.
-  let tagSync = null;
+  let tagSync = null, whereInfo = null;
   {
     const whereField = WHEREABOUTS_MF[spec.field];
     const whereValue = WHEREABOUTS_BY_LABEL[spec.label];
@@ -1957,8 +2002,15 @@ async function applyDirect(env, token, order, specifier, courier, reason, action
       warnings.push(`الحالة اتكتبت، لكن تحديث موقع الطرد (${whereField.key}) فشل (${e.message}) — راجعه يدويًا`);
     }
     // v4.11.0 — التاج بعد محاولة whereabouts، **حتى لو فشلت** (طلب أحمد): Office ← تاج، غير كده ← شيل التاج
-    tagSync = await syncOfficeTag(env, token, order.gid, spec.field, whereValue);
+    // v4.12.0 — الشيل **مشروط بنجاح whereabouts** (§8.2): لو العهدة لسه Office والتاج اتشال الطرد بيختفي من الطابور في صمت.
+    // الإضافة بتتحاول دايمًا (تاج زيادة = اتجاه آمن ومعلن).
+    if (whereValue !== 'Office' && !whereOk) {
+      tagSync = { tag: OFFICE_TAG[spec.field], op: 'remove', ok: false, skipped: true, attempts: 0, error: 'whereabouts failed' };
+    } else {
+      tagSync = await syncOfficeTag(env, token, order.gid, spec.field, whereValue);
+    }
     recordTagResult(tagSync, actions, warnings, whereOk ? 'الحالة وموقع الطرد اتكتبوا' : 'الحالة اتكتبت');
+    whereInfo = { key: whereField.key, value: whereValue, ok: whereOk };
   }
 
   // ⛔ v4.11.0 (طلب أحمد 03-12-2026): مسح `custom.courier` عند Ready/Ready_S2 **اتلغى** — المندوب
@@ -2013,7 +2065,7 @@ async function applyDirect(env, token, order, specifier, courier, reason, action
 
   // v4.3.0 — effectiveReason/reasonSource بيرجعوا عشان صف D1 يسجّل السبب
   // الحقيقي للأوردر ومصدره، حتى لو موظف العمليات ما اختارش حاجة بنفسه.
-  return { warnings, cancelStartedAt, cancelJobId, effectiveReason, reasonSource, tagSync };
+  return { warnings, cancelStartedAt, cancelJobId, effectiveReason, reasonSource, tagSync, whereInfo };
 }
 
 // ─── §STATUS::assertIdCount — v4.5.0 ───
@@ -2049,6 +2101,65 @@ async function fetchReasonChoices(env, token) {
 // التطبيع: حروف صغيرة وبلا `_`/`-`/مسافات — `Show_Room` و`Showroom` نفس القيمة
 // (نفس تسامح Partial-Delivery). الحكم النهائي هنا مش في الواجهة.
 const SHOWROOM_LABELS = ['Delivered', 'Returned'];
+
+// ─── §SHARED::readCycleTypes (v4.12.0) — نسخة بالحرف من order-lifecycle v1.11.1 · classification-rules §2-D ───
+// الفرق الوحيد: بترجّع علامة AGREEMENTS_TRUNCATED بدل ما ترمي (رمي واحد كان هيوقّع دفعة المانفيست كلها).
+const gidNum = g => Number(String(g).split('/').pop());
+const byTimeThenId = (ta, tb, a, b) => String(ta).localeCompare(String(tb)) || (gidNum(a.id) - gidNum(b.id));
+function readCycleTypes(order) {
+  const truncated = order.agreements?.pageInfo?.hasNextPage === true;
+  const productSales = ag => (ag.sales?.nodes || []).filter(x => x.lineType === 'PRODUCT');
+  const outgoingQty  = ag => productSales(ag)
+    .filter(x => x.actionType === 'ORDER' && x.quantity > 0).reduce((n, x) => n + x.quantity, 0);
+  const ags = [...(order.agreements?.nodes || [])].sort((a, b) => byTimeThenId(a.happenedAt, b.happenedAt, a, b));
+  const cycles = (order.returns?.nodes || [])
+    .filter(r => !['CANCELED', 'DECLINED'].includes(r.status))
+    .sort((a, b) => byTimeThenId(a.createdAt, b.createdAt, a, b));
+  return cycles.map(r => {
+    if (truncated) return { returnId: r.id, createdType: null, finalType: null, flags: ['AGREEMENTS_TRUNCATED'] };
+    const i = ags.findIndex(a => a.reason === 'RETURN' && a.return?.id === r.id);
+    if (i === -1) return { returnId: r.id, createdType: null, finalType: null, flags: ['NO_AGREEMENT'] };
+    const before = new Set(ags.slice(0, i).flatMap(a => productSales(a).map(x => x.lineItem?.id)).filter(Boolean));
+    const editQty = ag => productSales(ag)
+      .filter(x => x.actionType === 'ORDER' || x.actionType === 'RETURN')
+      .filter(x => !(x.quantity < 0 && before.has(x.lineItem?.id)))
+      .reduce((n, x) => n + (x.quantity || 0), 0);
+    const nextRet = ags.findIndex((a, j) => j > i && a.reason === 'RETURN');
+    const edits   = ags.slice(i + 1, nextRet === -1 ? ags.length : nextRet).filter(a => a.reason === 'ORDER_EDIT');
+    const created = outgoingQty(ags[i]);
+    const net     = created + edits.reduce((n, a) => n + editQty(a), 0);
+    const createdType = created > 0 ? 'EXCHANGE' : 'RETURN';
+    const finalType   = net     > 0 ? 'EXCHANGE' : 'RETURN';
+    const flags = [];
+    if (edits.length)              flags.push('EDITED_AFTER_RETURN');
+    if (createdType !== finalType) flags.push('TYPE_CONFLICT');
+    const afterClose = r.closedAt ? edits.filter(a => a.happenedAt > r.closedAt) : [];
+    if (afterClose.length)                   flags.push('EDIT_AFTER_CLOSE');
+    if (afterClose.length && nextRet !== -1) flags.push('EDIT_BETWEEN_CYCLES');
+    return { returnId: r.id, createdType, finalType, outgoingQty: net, flags };
+  });
+}
+// نوع الأوردر للمانفيست = نوع أحدث دورة غير ملغية. null ⇒ 'unknown' (متخمّنش — Rule 8).
+function classifyOrderType(order) {
+  const types = readCycleTypes(order);
+  const cycleCount = types.length;
+  if (!cycleCount) return { orderType: 'normal', flags: [], cycleCount: 0 };
+  const cur = types[cycleCount - 1];
+  const orderType = cur.finalType === 'EXCHANGE' ? 'exchange' : cur.finalType === 'RETURN' ? 'return' : 'unknown';
+  return { orderType, flags: cur.flags, cycleCount };
+}
+
+// ─── §BOSTA-BLOCK (v4.12.0) — الأداة مابتلمسش أي أوردر بوسطة (قرار أحمد 03-12-2026) ───
+// بوسطة بتتحدّث بالويبهوك/السكانرات مش بالأداة دي. بالمندوب بس: `custom.courier = Bosta` على الأوردر،
+// أو الموظف اختار Bosta كمندوب في الطلب. ⛔ الـ zone مابتتفحصش (Cairo+Giza ممكن يتشحن بوسطة فعليًا — zone-routing §3.2).
+const isBostaCourier = v => String(v || '').trim().toLowerCase() === 'bosta';
+function bostaBlockReason(order, requestedCourier = null) {
+  if (isBostaCourier(order?.courier))
+    return 'أوردر بوسطة (المندوب Bosta) — الأداة دي مابتحدّثش أوردرات بوسطة، بتتحدّث بالويبهوك/السكانرات. مفيش أي تغيير حصل';
+  if (isBostaCourier(requestedCourier))
+    return 'المندوب المختار Bosta — الأداة دي مابتحدّثش أوردرات بوسطة. مفيش أي تغيير حصل';
+  return null;
+}
 function isShowroomValue(v) {
   return String(v || '').toLowerCase().replace(/[\s_\-]+/g, '') === 'showroom';
 }
@@ -2098,7 +2209,7 @@ function safeJson(t) { try { return JSON.parse(t); } catch { return {}; } }
 async function loadCorrectionContext(env, token, orderIds) {
   const ids = orderIds.map(String);
   const ctx = {};
-  for (const id of ids) ctx[id] = { lastDelivered: null, lastShipped: null, payBatch: null, openReturns: [] };
+  for (const id of ids) ctx[id] = { lastDelivered: null, lastShipped: null, payBatch: null, openReturns: [], returnsTruncated: false };
   for (let i = 0; i < ids.length; i += 50) {
     const chunk = ids.slice(i, i + 50), ph = chunk.map(() => '?').join(',');
     // ① آخر تسليم/شحن ناجح من الأداة دي (الأحدث الأول)
@@ -2122,12 +2233,15 @@ async function loadCorrectionContext(env, token, orderIds) {
     for (const r of pay) { const c = ctx[String(r.order_id)]; if (c && !c.payBatch) c.payBatch = r.batch || 'بلا رقم جلسة'; }
     // ③ مرتجع مفتوح على شوبيفاي (بلوك خفيف — مش بلوك المرتجعات التقيل)
     const data = await shopifyGQL(env, token, `
-      query OpenReturns($ids: [ID!]!) { nodes(ids: $ids) { ... on Order { id returns(first: 10) { nodes { id status } } } } }
+      query OpenReturns($ids: [ID!]!) { nodes(ids: $ids) { ... on Order { id returns(first: 10) { pageInfo { hasNextPage } nodes { id status } } } } }
     `, { ids: chunk.map(gid) }, 'openReturns');
     for (const n of (data?.data?.nodes || [])) {
       if (!n?.id) continue;
       const c = ctx[numericId(n.id)];
-      if (c) c.openReturns = (n.returns?.nodes || []).filter(r => ['REQUESTED', 'OPEN'].includes(r.status));
+      if (c) {
+        c.openReturns = (n.returns?.nodes || []).filter(r => ['REQUESTED', 'OPEN'].includes(r.status));
+        c.returnsTruncated = n.returns?.pageInfo?.hasNextPage === true;   // v4.12.0
+      }
     }
   }
   return ctx;
@@ -2140,10 +2254,12 @@ function evaluateCorrection(order, c, chosen) {
   const reject = why => { out.why = why; return out; };
   if (!order) return reject('الأوردر غير موجود على Shopify');
   if (order.isCancelled) return reject('الأوردر ملغي على Shopify');
+  { const b = bostaBlockReason(order, chosen); if (b) return reject(b); }   // v4.12.0 — قفل بوسطة
   if ((order.s1 || '').trim() !== S1_STATUS.DELIVERED)
     return reject(`الحالة "${order.s1 || 'فارغ'}" — التصحيح لأوردر Delivered بس`);
   if ((order.s2 || '').trim() !== '')
     return reject(`عليه S2="${order.s2}" — فيه دورة استرجاع/استبدال شغّالة وعكس S1 هيكسرها`);
+  if (c.returnsTruncated) return reject('عليه أكتر من 10 دورات إرجاع/استبدال — مش هنقدر نتأكد إن مفيش مرتجع مفتوح، راجعه يدويًا');   // v4.12.0 fail-closed
   if (c.openReturns.length) return reject('عليه مرتجع مفتوح على شوبيفاي — عكس S1 هيكسره');
   if (c.payBatch) return reject(`اتحصّل/اتسجّل عليه تحصيل في أداة التحصيل (جلسة ${c.payBatch}) — التصحيح مرفوض`);
   if (!c.lastDelivered) return reject('آخر تسليم مش مسجّل من الأداة دي (غالبًا بوسطة) — مش هينفع نصحّحه من هنا');
@@ -2180,9 +2296,11 @@ async function applyCorrection(env, token, order, finalCourier, actions) {
     warnings.push(`الحالة اتصحّحت، لكن تحديث موقع الطرد (${WHEREABOUTS_MF.S1.key}) فشل (${e.message}) — راجعه يدويًا`);
   }
   // v4.11.0 — Courier ≠ Office ← شيل in_OFFICE_S1 (بعد نجاح whereabouts بس)
-  const tagSync = await syncOfficeTag(env, token, order.gid, 'S1', 'Courier');
+  const tagSync = whereOk
+    ? await syncOfficeTag(env, token, order.gid, 'S1', 'Courier')
+    : { tag: OFFICE_TAG.S1, op: 'remove', ok: false, skipped: true, attempts: 0, error: 'whereabouts failed' };   // v4.12.0 — الشيل مشروط بنجاح whereabouts
   recordTagResult(tagSync, actions, warnings, whereOk ? 'الحالة وموقع الطرد اتصحّحوا' : 'الحالة اتصحّحت');
-  return { warnings, tagSync };
+  return { warnings, tagSync, whereInfo: { key: WHEREABOUTS_MF.S1.key, value: 'Courier', ok: whereOk } };
 }
 
 // بحث أوردرات الشو روم المؤهلة: S1=Ready + zone/courier (القيمتين الممكنتين) — S2 الفاضي
@@ -2465,6 +2583,9 @@ export default {
             // orderInfo[id] في الواجهة spread مباشر من الرد ده.
             cancelReason: o.cancelReason,
             returnReason: o.returnReason,
+            // v4.12.0 — قفل بوسطة: سبب الرفض (نص) أو null. الواجهة بتعلّم الصف محظور بيه.
+            blocked: bostaBlockReason(o) ? 'bosta' : null,
+            blockedWhy: bostaBlockReason(o),
           };
         }
         return json({ ok: true, statuses }, 200, request);
@@ -2532,9 +2653,14 @@ export default {
                   }
                   returns(first: 10) {
                     pageInfo { hasNextPage }
+                    nodes { id status createdAt closedAt }
+                  }
+                  agreements(first: 50) {
+                    pageInfo { hasNextPage }
                     nodes {
-                      id status createdAt
-                      exchangeLineItems(first: 1) { nodes { id } }
+                      id reason happenedAt
+                      ... on ReturnAgreement { return { id } }
+                      sales(first: 50) { nodes { actionType lineType quantity ... on ProductSale { lineItem { id } } } }
                     }
                   }
                 }
@@ -2545,13 +2671,9 @@ export default {
             if (!n?.id) continue;
             const a = n.shippingAddress;
 
-            // R7 — أحدث دورة **غير ملغية**، بترتيب createdAt. تجميع كل الدورات
-            // أو الاعتماد على ترتيب المصفوفة بيدّي نوع أوردر عشوائي على أوردر
-            // عنده دورة قديمة مقفولة + دورة جديدة.
-            const cycles = (n.returns?.nodes || [])
-              .filter(r => !['CANCELED', 'DECLINED'].includes(r.status))
-              .sort((x, y) => new Date(x.createdAt) - new Date(y.createdAt));
-            const cycle = cycles[cycles.length - 1] || null;
+            // v4.12.0 — النوع من دفتر المبيعات (Rule 8 · classification-rules §2-D) مش من exchangeLineItems.
+            // أحدث دورة غير ملغية بترتيب (createdAt, id). 'unknown' لو الدورة مالهاش سجل في الدفتر أو الدفتر/الدورات مقصوصين.
+            const ct = classifyOrderType(n);
             if (n.returns?.pageInfo?.hasNextPage === true) truncatedReturns = true;
 
             const rawOutstanding = n.totalOutstandingSet?.shopMoney?.amount;
@@ -2566,8 +2688,9 @@ export default {
               //    · صفر = مدفوع بالكامل، مفيش حركة فلوس عند الباب.
               //    · null = شوبيفاي ما رجّعتش الرقم (مش صفر).
               cod: rawOutstanding == null ? null : parseFloat(rawOutstanding).toFixed(2),
-              orderType: !cycle ? 'normal'
-                       : ((cycle.exchangeLineItems?.nodes || []).length > 0 ? 'exchange' : 'return'),
+              orderType:      ct.orderType,       // 'normal' | 'exchange' | 'return' | 'unknown'
+              orderTypeFlags: ct.flags,           // علامات للمراجعة — بتتعلّم، مابتتحرّكش (Rule 13)
+              cycleCount:     ct.cycleCount,
             };
           }
         }
@@ -2593,6 +2716,7 @@ export default {
           await request.json().catch(() => ({}));
 
         if (!courier && !noCourier) return json({ ok: false, error: 'courier مطلوب' }, 400, request);
+        if (isBostaCourier(courier)) return json({ ok: false, error: 'الأداة دي مابتحدّثش أوردرات بوسطة — بتتحدّث بالويبهوك/السكانرات' }, 400, request);   // v4.12.0
         const labelCfg = TARGET_LABELS[targetLabel];
         if (!labelCfg)    return json({ ok: false, error: `targetLabel غير معروف: ${targetLabel}` }, 400, request);
 
@@ -2795,6 +2919,9 @@ export default {
           try {
             if (!order) throw new Error('الأوردر غير موجود على Shopify');
 
+            // v4.12.0 — قفل بوسطة: قبل أي حاجة تانية، كل المسارات (عادي · شو روم · تصحيح)، بلا أي كتابة
+            { const b = bostaBlockReason(order, (showroomFlow || correctionFlow) ? null : bodyCourier); if (b) throw new Error(b); }
+
             // Cancelled orders are never touched again
             if (order.isCancelled && targetLabel !== 'Cancelled' && targetLabel !== 'Returned')
               throw new Error('الأوردر ملغي على Shopify');
@@ -2806,8 +2933,9 @@ export default {
               row.resolvedField = 'S1'; row.resolvedLabel = S1_STATUS.SHIPPED;
               row.courierBefore = order.courier || null;
               row.courier = ev.finalCourier; row.courierChanged = ev.courierChanged;
-              const { warnings, tagSync } = await applyCorrection(env, token, order, ev.finalCourier, row.actions);
-              row.warnings = warnings; row.tagSync = tagSync;
+              const { warnings, tagSync, whereInfo } = await applyCorrection(env, token, order, ev.finalCourier, row.actions);
+              row.warnings = warnings; row.tagSync = tagSync; row.whereInfo = whereInfo;
+              row.mfKeys = ['manual_status', ...(row.courierChanged ? ['courier'] : [])];
               row.status = warnings.length ? 'warning' : 'success';
               results.push(row);
               continue;
@@ -2826,6 +2954,9 @@ export default {
             const spec = SPECIFIERS[specifier];
             row.resolvedField = spec.field;
             row.resolvedLabel = spec.label;
+            // v4.12.0 — أكتر من 10 دورات: Returned_S2 بيعتمد على كل الدورات (disposeReturns) فالقايمة الناقصة = رفض fail-closed
+            if (specifier === 'Returned_S2' && order.returnsTruncated)
+              throw new Error('عليه أكتر من 10 دورات إرجاع/استبدال — الأداة مش هتقدر تسترجع كل القطع، راجعه يدويًا (مفيش أي تغيير حصل)');
 
             // v4.1.0 — السبب بيتكتب/بيتسجّل بس لو الأوردر ده فعليًا اتحل لـ S1
             // (Cancelled/Returned). Returned_S2 ماعادش بيكتب سبب — نصفّر
@@ -2833,9 +2964,11 @@ export default {
             // اللي اتكتب فعلاً على شوبيفاي، مش أي قيمة جت من الواجهة بالخطأ.
             if (specifier !== 'Cancelled' && specifier !== 'Returned') row.reason = null;
 
-            const { warnings, cancelStartedAt, cancelJobId, effectiveReason, reasonSource, tagSync } =
+            const { warnings, cancelStartedAt, cancelJobId, effectiveReason, reasonSource, tagSync, whereInfo } =
               await applyDirect(env, token, order, specifier, row.courier, row.reason, row.actions, reasonChoices, showroomFlow);
-            row.warnings = warnings; row.tagSync = tagSync;
+            row.warnings = warnings; row.tagSync = tagSync; row.whereInfo = whereInfo;
+            row.mfKeys = row.actions.filter(a => a.startsWith('metafields:') && !a.includes('package_whereabouts'))
+              .flatMap(a => a.slice('metafields:'.length).split('+'));
             row.status   = warnings.length ? 'warning' : 'success';
             // v4.3.0 — السبب اللي بيتسجّل هو السبب **الفعلي** للأوردر: اللي
             // الموظف اختاره، أو اللي كان مسجّل من خدمة العملاء لو ما اختارش.
@@ -2942,9 +3075,11 @@ export default {
                 // cod-payment-center-worker سليم بالكامل).
                 ...(row.cancelVerify ? { cancelVerify: row.cancelVerify } : {}),
                 // v4.11.0 — مفاتيح **مضافة**: تاج «في المكتب». tagAdded (Office) أو tagRemoved (غير Office)
-                // = true/false حسب نجاح الشوبيفاي بعد المحاولات. مش بتتكتب لو whereabouts نفسه فشل.
+                // = true/false حسب نجاح الشوبيفاي بعد المحاولات. (v4.12.0: شيل التاج بيتخطّى لو whereabouts فشلت — tagSkipped:true)
                 ...(row.tagSync ? { tag: row.tagSync.tag, [row.tagSync.op === 'add' ? 'tagAdded' : 'tagRemoved']: row.tagSync.ok,
-                                    ...(row.tagSync.ok ? {} : { tagError: row.tagSync.error, tagAttempts: row.tagSync.attempts }) } : {}),
+                                    ...(row.tagSync.ok ? {} : { tagError: row.tagSync.error, tagAttempts: row.tagSync.attempts }),
+                                    // v4.12.0 — الشيل اتخطّى لأن whereabouts فشلت (التاج فضل عشان العهدة لسه Office)
+                                    ...(row.tagSync.skipped ? { tagSkipped: true } : {}) } : {}),
               },
             });
           } catch (e) {
@@ -2952,6 +3087,13 @@ export default {
           }
           row.logged = logged;
           if (!logged) row.logError = logError;
+
+          // v4.12.0 — السجل المشترك tool='metafields_change' (خطوة تأمين إضافية بدل الاعتماد على Shopify Flow وحده).
+          // best-effort: فشله مايغيّرش نتيجة الأوردر. صف لكل ميتافيلد اتكتب فعلاً. ⚠️ الـ Flow بيكتب صف تاني لنفس التغيير.
+          if (row.status !== 'error' && spec) {
+            try { row.sharedLogged = await writeSharedMetafieldLogs(env.DB, { row, spec, employee, batchId, flow: correctionFlow ? 'correction' : (showroomFlow ? 'showroom' : null) }); }
+            catch (e) { row.sharedLogged = false; row.sharedLogError = e.message; }
+          }
         }
 
         const success = results.filter(r => r.status === 'success').length;
