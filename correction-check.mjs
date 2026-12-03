@@ -23,6 +23,7 @@ function makeWorld({ order = {}, d1 = null, returns = [], failD1 = false } = {})
       zone: { value: 'Cairo+Giza' }, cancelReason: null, returnReason: null })) });
     if (op === 'OpenReturns') return res({ nodes: variables.ids.map(id => ({ id, returns: { nodes: returns } })) });
     if (op === 'MetafieldsSet') { w.sets.push(...variables.metafields); return res({ metafieldsSet: { metafields: variables.metafields.map(m => ({ id: '1', key: m.key, value: m.value })), userErrors: [] } }); }
+    if (op === 'TagsAdd' || op === 'TagsRemove') { (w.tags ||= []).push({ op, ...variables }); return res({ [op === 'TagsAdd' ? 'tagsAdd' : 'tagsRemove']: { node: { id: variables.id }, userErrors: [] } }); }
     return res({});
   };
   w.env = { WORKER_SECRET: 's', SHOP_DOMAIN: 'x.myshopify.com', CLIENT_ID: 'a', CLIENT_SECRET: 'b', LOCATION_ID: '1',
@@ -52,6 +53,7 @@ const rowExtra = w => { const l = w.logs.find(x => /INSERT INTO logs/.test(x.sql
   ok(w.sets.some(m => m.key === 'manual_status' && m.value === 'Shipped'), 'S1=Shipped');
   ok(w.sets.some(m => m.key === 'package_whereabouts_s1' && m.value === 'Courier'), 'whereabouts=Courier');
   ok(!w.sets.some(m => m.key === 'pickup_date' || m.key === 'courier'), 'مفيش pickup_date ولا كتابة مندوب');
+  ok(w.tags?.length === 1 && w.tags[0].op === 'TagsRemove' && w.tags[0].tags[0] === 'in_OFFICE_S1', 'v4.11.0: شيل تاج in_OFFICE_S1 (Courier ≠ Office)');
   ok(!w.calls.includes('FulfillmentCreate') && !w.calls.includes('FulfillmentCancel') && !w.calls.includes('OrderCancel'), 'مفيش لمس للـ fulfillment/إلغاء');
   const ex = rowExtra(w);
   ok(ex?.targetLabel === 'Shipped' && ex?.flow === 'correction' && ex?.correctionOf === 'Delivered' && ex?.result === 'success' && ex?.courier === 'Ali', `عقد D1: ${JSON.stringify(ex)}`);

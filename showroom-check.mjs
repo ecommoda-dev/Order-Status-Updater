@@ -42,6 +42,7 @@ function makeWorld(over = {}) {
     }
     if (op === 'OrderCancel') return res({ orderCancel: { job: { id: 'gid://shopify/Job/1' }, orderCancelUserErrors: [] } });
     if (op === 'MetafieldsSet') return res({ metafieldsSet: { metafields: variables.metafields.map(m => ({ id: '1', key: m.key, value: m.value })), userErrors: [] } });
+    if (op === 'TagsAdd' || op === 'TagsRemove') { (w.tags ||= []).push({ op, ...variables }); return res({ [op === 'TagsAdd' ? 'tagsAdd' : 'tagsRemove']: { node: { id: variables.id }, userErrors: [] } }); }
     if (op === 'MetafieldsDelete') return res({ metafieldsDelete: { deletedMetafields: [{}], userErrors: [] } });
     if (op === 'ReasonChoices') return res({ metafieldDefinitions: { nodes: [] } });
     return res({});   // verifyCancels وغيره — بيطلّع warning بس، مش محتاجينه هنا
