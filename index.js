@@ -1,6 +1,6 @@
 // ═══════════════════════════════════════════════════════════════════════════
-// Order Status Updater — Worker  v4.12.0
-// skills: worker-builder v3.7.0 · constants v3.1.0 · order-lifecycle v1.14.0 — 03-12-2026
+// Order Status Updater — Worker  v4.13.0
+// skills: worker-builder v3.7.0 · constants v6.5.0 · order-lifecycle v1.14.0 · graphql-helper v3.4.0 — 27-12-2026
 // Account : ecommoda-dev   |   D1: ecommoda-dev-logs (binding: DB)
 // ---------------------------------------------------------------------------
 // 🔗🔗 قارئ خارجي لسجل الأداة دي — اقرا قبل أي تعديل على شكل `extra`
@@ -20,6 +20,15 @@
 // ✅ قبل ما تعدّل أي حاجة في بلوك الـ `extra` تحت (دوّر على §CONTRACT::extra)
 // أو في TOOL_NAME: افتح §TODAY-IMPORT في cod-payment-center-worker وعدّله
 // معاه في نفس التسليم. الأداتين على نفس قاعدة D1 (ecommoda-dev-logs).
+// ---------------------------------------------------------------------------
+// v4.13.0 — ترقية Shopify Admin API `2026-01` → `2026-10` (27-12-2026) — `API_VERSION` بس، §CONTRACT::extra سليم:
+//   • كل وثائق GraphQL (٢١) اتفحصت على 2026-10 (probe) — PASS (orderCancel اتراجع على الـ schema — الـ MCP بيمنع فحصه).
+//   • فلاتر البحث (runCourierSearch · runShowroomSearch): المفاتيح ثابتة في الكود (courier · manual_status · status_2_r_e ·
+//     zone — الأربعة filterable)، وكل شكل اتجرّب قراءة حية على 2026-10 — منهم `-metafields.custom.courier:*` (النفي بالـ wildcard
+//     بيفلتر فعلًا: 7609 بلا مندوب + 18673 بمندوب = 26282 الكل). صفر خطأ.
+//   • 🟡 `orderCancel(refund:)` deprecated على 2026-10 (لسه مقبول؛ البديل refundMethod؛ أداة schema بتاعة الـ Shopify MCP
+//     بتخفيه) — متساب. fulfillBeforeWrite: أوردر
+//     FULFILLMENT_NOT_REQUIRED من غير FO مفتوح بيترمي (fail-closed) زي أي حالة غير FULFILLED — مفيش تغيير.
 // ---------------------------------------------------------------------------
 // v4.12.0 — مطابقة order-lifecycle v1.14.0 (طلب أحمد 03-12-2026) — مفاتيح `extra` القديمة ما اتغيّرتش (§CONTRACT::extra سليم):
 //   • 🔴 قفل بوسطة بالكامل: أي أوردر `custom.courier = Bosta` (أو مندوب مختار Bosta) بيترفض بلا أي كتابة — حالة ولا whereabouts ولا تاج
@@ -439,8 +448,8 @@
 // ══════════════════════════════════════════════════════════════════════════
 
 const TOOL_NAME   = 'order_status';
-const API_VERSION = '2026-01';
-const VERSION     = '4.12.0';
+const API_VERSION = '2026-10';
+const VERSION     = '4.13.0';
 
 // §CONSTANTS::logExport — سقف تصدير السجل. اسم مسمّى مش رقم في نص استعلام:
 // القيمة دي بترجع للواجهة كـ `cap` عشان الواجهة **ماتكتبهاش عندها** وتتعتّق.
