@@ -8,7 +8,7 @@
 مرحلة الأوردر — دورة S1 (`custom.manual_status`) ودورة الإرجاع/الاستبدال S2
 (`custom.status_2_r_e`) — مع المندوب وتاريخ الاستلام وسبب الإلغاء/الإرجاع.
 **مين بيستخدمها:** مخزن · عمليات
-**الإصدار:** Worker `v4.13.0`   ← 🔴 **ريبو Worker وبس** — الواجهة النسخة الوحيدة في `Delivery-COD-Operations-Center` (`Order-Status-Updater.html`، هب الشحن v2.6.0)
+**الإصدار:** Worker `v4.14.0`   ← 🔴 **ريبو Worker وبس** — الواجهة النسخة الوحيدة في `Delivery-COD-Operations-Center` (`Order-Status-Updater.html`، هب الشحن v2.6.0)
 
 ## 🔴 الريبو ده Worker وبس — الواجهة في مركز الشحن والتحصيل (18-11-2026)
 
@@ -54,7 +54,7 @@
 | `order_details` | بيانات المانفيست — عميل + **`cod` موقّع** + **`orderType`** + `missing[]` |
 | `update_status` | **الكتابة** — تحديث S1/S2 + المندوب + التاريخ + السبب (+ `flow:'showroom'` · `flow:'correction'`) |
 | `correction_check` | 🆕 v4.10.0 — أهلية تصحيح Delivered ← Shipped + خيارات المندوب (قراءة بحتة) |
-| `diag` | فحص ذاتي بدون أي كتابة — ممنوع يرجّع قيمة أي سر |
+| `diag` | فحص ذاتي بدون أي كتابة — ممنوع يرجّع قيمة أي سر. من v4.14.0 `checks[]` فيها كمان `تطبيق شوبيفاي (Custom App)` و`شوبيفاي API version` (المطلوب · الفعلي) + سطري معلومة للرصيد (`throttleStatus`) وتكلفة آخر نداء (`actualQueryCost`) — المفاتيح القديمة باقية |
 | `get_logs` · `get_logs_count` · `get_logs_export` | سجل العمليات (بفلاتر — تفاصيلها في «v4.8.0» تحت) |
 | `get_log_suggest` · `get_log_num_values` | 🆕 v4.8.0 — اقتراحات رقم الأوردر · قيم عدّاد ✓/⚠/✗ (قراءة بحتة) |
 
@@ -401,15 +401,25 @@ git show b1e37b4:3.5.0.html
 
 | المهارة | الإصدار وقت آخر تعديل |
 |---|---|
-| ecommoda-worker-builder | v3.7.0 |
+| ecommoda-worker-builder | v4.6.1 |
 | ecommoda-html-builder | v9.1.0 — تاب سجل العمليات في صفحة المركز (الريبو ده Worker وبس، فمفيش HTML هنا) |
 | ecommoda-constants | v6.5.0 (§1 API Version فقط — باقي البنود ماتراجعتش) |
 | ecommoda-order-lifecycle | v1.14.0 — مطابقة 03-12-2026 (v4.12.0) |
 | shopify-graphql-helper | v3.4.0 (§1B ترقية 2026-10 فقط — باقي البنود ماتراجعتش) |
 
-آخر مطابقة: 27-12-2026 · `index.js` v4.13.0 · order-lifecycle v1.14.0
+آخر مطابقة: 28-12-2026 · `index.js` v4.14.0 (سطر worker-builder بس — v4.6.1) · order-lifecycle v1.14.0
 🟡 `orderCancel(refund: $refund)` (`cancelOrder`) — الـ argument `refund` deprecated على 2026-10 (لسه مقبول؛ البديل `refundMethod`؛ أداة schema
 بتاعة الـ Shopify MCP بتخفيه). متساب في ترقية الـ API — أي تغيير هنا بيلمس إلغاء لا رجعة فيه ومحتاج اختبار حي منفصل.
+
+## v4.14.0 — مطابقة `ecommoda-worker-builder` v4.6.1 (28-12-2026)
+
+صفر تغيير في منطق الحالات، **`§CONTRACT::extra` سليم**، `ECO_WORKERS.orderStatus.min` ما اتحرّكش (كله إضافي).
+- `check-log-values.mjs` → **v3.2** (`CHECK_VERSION`) — exit 0. و`log-values.json`: `update` بقى معلَن تحت `order_status` **و**`metafields_change` (نفس `LOG_REGISTRY`).
+- `getAccessToken` بإعادة محاولة **`OAUTH_MAX_ATTEMPTS = 3`** (backoff على 429/5xx/فشل شبكة — Step 5A ⑯ ②) — نفس التوقيع ونفس جسم الطلب ونفس رسايل الخطأ.
+- `shopifyGQL` بتلتقط `extensions.cost` (`throttleStatus` + `actualQueryCost` — ⑮) · باراميتر `costLog` اختياري سادس.
+- `diag`: سطرين في آخر `checks[]` — `تطبيق شوبيفاي (Custom App)` و`شوبيفاي API version` (المطلوب · الفعلي من هيدر `X-Shopify-API-Version`) من نفس ثابت `API_VERSION` — + سطري معلومة من غير `ok` (ℹ️ في `diagRows` بالمركز). `allOk` والمفاتيح القديمة ما اتغيّروش.
+- موجود قبل كده ومتأكَّد: حارس `WORKER_SECRET` الغايب · `intParam` على `limit`/`offset` · `MAX_ORDER_IDS = 50` على كل endpoint بياخد `orderIds` · ترتيب السجل server-side (`sortKey`/`sortDir` بقايمة بيضاء + كاسر تعادل).
+- الفحوص: v412 (38) · tags (24) · correction (34) · showroom (38) · log-filters (40) · check-log-values — كلها عدّت. ⚠️ ما اتجرّبش على شوبيفاي حقيقية.
 
 ## v4.13.0 — ترقية Shopify Admin API `2026-01` → `2026-10` (27-12-2026)
 
@@ -577,6 +587,8 @@ shorthand (`{ tool, type }`) كان بيعدّي في صمت وبيدّي `exit 
 - ✅ **(اتعمل في v4.4.0)** معيار #28 — `WORKER URL` و`ADMIN WORKER URL` بقوا
   constants في `§CONFIG`. قيمة `ADMIN_WORKER_URL` من `ecommoda-constants` §5b
   (`employees-admin-panel-worker`).
+آخر تحديث: 28-12-2026 — v4.14.0 (مطابقة worker-builder v4.6.1: checker v3.2 · OAuth retry · `extensions.cost` في `shopifyGQL` · سطري Custom App/API version في `diag` — صفر تغيير منطق)
+
 آخر تحديث: 16-09-2026 — v4.7.0/v4.6.0 (عمود COD في المانفيست بقى `totalOutstandingSet` موقّع · عمود «نوع الأوردر» · `missing[]` · مجموع تلاتي)
 
 🔗 16-09-2026 — **الأداة اندمجت تحت `Delivery-COD-Operations-Center`**
