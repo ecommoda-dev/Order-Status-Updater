@@ -402,7 +402,7 @@ git show b1e37b4:3.5.0.html
 | المهارة | الإصدار وقت آخر تعديل |
 |---|---|
 | ecommoda-worker-builder | v4.6.1 |
-| ecommoda-html-builder | v9.1.0 — تاب سجل العمليات في صفحة المركز (الريبو ده Worker وبس، فمفيش HTML هنا) |
+| ecommoda-html-builder | v10.7.0 — صفحة المركز `Order-Status-Updater.html` (الريبو ده Worker وبس، فمفيش HTML هنا) · مراجعة 28-12-2026 · ⏸️ **ماعدا محرّك الجدول (EcoTable) على تاب السجل** — مانع: وضع server في المحرّك مابيحفظش تحديد الدفعات عبر الصفحات (طباعة/تصدير المحدد) ولا فلتر القيم (`okIn`/`warnIn`/`errIn`) — النقل كان هيشيل ميزات شغّالة |
 | ecommoda-constants | v6.5.0 (§1 API Version فقط — باقي البنود ماتراجعتش) |
 | ecommoda-order-lifecycle | v1.14.0 — مطابقة 03-12-2026 (v4.12.0) |
 | shopify-graphql-helper | v3.4.0 (§1B ترقية 2026-10 فقط — باقي البنود ماتراجعتش) |
