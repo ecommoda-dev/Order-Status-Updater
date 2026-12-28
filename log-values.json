@@ -13,9 +13,10 @@
       "desc": "خروج موظف"
     },
     "update": {
+      "tool": ["order_status", "metafields_change"],
       "result": "error",
       "stage": null,
-      "desc": "تحديث حالة الأوردر يدويًا"
+      "desc": "تحديث حالة الأوردر يدويًا — وتحت metafields_change: صف السجل المشترك لتغيّر الميتافيلد (من v4.12.0، extra.sourceTool = order_status)"
     }
   }
 }
