@@ -8,7 +8,7 @@
 مرحلة الأوردر — دورة S1 (`custom.manual_status`) ودورة الإرجاع/الاستبدال S2
 (`custom.status_2_r_e`) — مع المندوب وتاريخ الاستلام وسبب الإلغاء/الإرجاع.
 **مين بيستخدمها:** مخزن · عمليات
-**الإصدار:** Worker `v4.12.0`   ← 🔴 **ريبو Worker وبس** — الواجهة النسخة الوحيدة في `Delivery-COD-Operations-Center` (`Order-Status-Updater.html`، هب الشحن v2.6.0)
+**الإصدار:** Worker `v4.13.0`   ← 🔴 **ريبو Worker وبس** — الواجهة النسخة الوحيدة في `Delivery-COD-Operations-Center` (`Order-Status-Updater.html`، هب الشحن v2.6.0)
 
 ## 🔴 الريبو ده Worker وبس — الواجهة في مركز الشحن والتحصيل (18-11-2026)
 
@@ -403,10 +403,25 @@ git show b1e37b4:3.5.0.html
 |---|---|
 | ecommoda-worker-builder | v3.7.0 |
 | ecommoda-html-builder | v9.1.0 — تاب سجل العمليات في صفحة المركز (الريبو ده Worker وبس، فمفيش HTML هنا) |
-| ecommoda-constants | v3.1.0 |
+| ecommoda-constants | v6.5.0 (§1 API Version فقط — باقي البنود ماتراجعتش) |
 | ecommoda-order-lifecycle | v1.14.0 — مطابقة 03-12-2026 (v4.12.0) |
+| shopify-graphql-helper | v3.4.0 (§1B ترقية 2026-10 فقط — باقي البنود ماتراجعتش) |
 
-آخر مطابقة: 03-12-2026 · `index.js` v4.12.0 · order-lifecycle v1.14.0
+آخر مطابقة: 27-12-2026 · `index.js` v4.13.0 · order-lifecycle v1.14.0
+🟡 `orderCancel(refund: $refund)` (`cancelOrder`) — الـ argument `refund` deprecated على 2026-10 (لسه مقبول؛ البديل `refundMethod`؛ أداة schema
+بتاعة الـ Shopify MCP بتخفيه). متساب في ترقية الـ API — أي تغيير هنا بيلمس إلغاء لا رجعة فيه ومحتاج اختبار حي منفصل.
+
+## v4.13.0 — ترقية Shopify Admin API `2026-01` → `2026-10` (27-12-2026)
+
+`API_VERSION = '2026-10'` بس — صفر تغيير منطق، **`§CONTRACT::extra` سليم**، `ECO_WORKERS.orderStatus.min` ما اتحرّكش.
+- كل وثائق GraphQL (٢١) اتفحصت على 2026-10 بالـ probe — PASS (`orderCancel` اتراجع على الـ schema لأن الـ MCP بيمنع فحصه).
+- **فلاتر الميتافيلد:** المفاتيح اللي بتوصل لـ `runCourierSearch`/`runShowroomSearch` ثابتة في الكود — `courier` ·
+  `manual_status` · `status_2_r_e` · `zone` (الأربعة filterable على المتجر). كل شكل اتجرّب قراءة حية على 2026-10:
+  مندوب بالاسم · `-metafields.custom.courier:*` · مجموعات OR لـ S1/S2 · الشو روم · `name:` — صفر خطأ، والنفي بالـ
+  wildcard بيفلتر فعلًا (7609 + 18673 = 26282).
+- مفيش ميوتيشن من الـ ١٥ اللي محتاجة `@idempotent` · مفيش `changeFromQuantity` · مفيش بوابة على `UNFULFILLED`.
+  `fulfillBeforeWrite`: أوردر `FULFILLMENT_NOT_REQUIRED` من غير FO مفتوح بيترمي برسالة (fail-closed) — نفس سلوك أي حالة غير `FULFILLED`.
+- الفحوص: v412 (38) · tags (24) · correction (34) · showroom (38) · log-filters (40) · check-log-values — كلها عدّت.
 
 ## 🔒 v4.12.0 — مطابقة order-lifecycle v1.14.0: قفل بوسطة · شيل التاج مشروط · السجل المشترك · نوع الأوردر من الدفتر (طلب أحمد 03-12-2026)
 
